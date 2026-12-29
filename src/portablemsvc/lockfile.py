@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
+
+from .config import ALL_HOSTS, ALL_TARGETS
+from .install_status import _atomic_write_json
 
 
 class Lockfile:
@@ -283,11 +287,61 @@ class Lockfile:
 
     def write(self, path: Path) -> None:
         """Write the lockfile to disk."""
-        path.write_text(json.dumps(self.data, indent=2), encoding="utf-8")
+        _atomic_write_json(path, self.data)
 
     @classmethod
     def load(cls, path: Path) -> Lockfile:
         """Load a lockfile from disk."""
         instance = cls.__new__(cls)
-        instance.data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or data.get("lockfile_version") != "1.0":
+            raise ValueError("Unsupported or missing lockfile_version; expected 1.0")
+        if data.get("host") not in ALL_HOSTS or not isinstance(data.get("targets"), list):
+            raise ValueError("Invalid lockfile host/targets")
+        if not data["targets"] or any(t not in ALL_TARGETS for t in data["targets"]):
+            raise ValueError("Invalid lockfile targets")
+        resolved = data.get("resolved", {})
+        for component, fields in {
+            "msvc": ("toolset_version", "package_version"),
+            "sdk": ("build_number", "version"),
+        }.items():
+            record = resolved.get(component, {}) if isinstance(resolved, dict) else {}
+            if not isinstance(record, dict) or any(
+                not isinstance(record.get(field), str)
+                or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", record[field])
+                for field in fields
+            ):
+                raise ValueError(f"Invalid resolved lockfile {component} version")
+        if not isinstance(data.get("files"), list) or not data["files"]:
+            raise ValueError("Lockfile has no artifact files")
+        seen: dict[str, str] = {}
+        for entry in data["files"]:
+            if not isinstance(entry, dict):
+                raise ValueError("Invalid lockfile artifact")
+            name, sha, url = (entry.get(k) for k in ("filename", "sha256", "url"))
+            if (
+                not isinstance(name, str)
+                or not name
+                or PureWindowsPath(name).name != name
+                or ":" in name
+                or name in (".", "..")
+            ):
+                raise ValueError(f"Unsafe lockfile artifact filename: {name!r}")
+            if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", sha):
+                raise ValueError(f"Invalid artifact SHA256: {name}")
+            if not isinstance(url, str) or not url.startswith(("https://", "http://")):
+                raise ValueError(f"Invalid artifact URL: {name}")
+            if name.lower() in seen and seen[name.lower()] != sha.lower():
+                raise ValueError(f"Conflicting lockfile artifact filename: {name}")
+            seen[name.lower()] = sha.lower()
+        if not isinstance(data.setdefault("removed_files", []), list):
+            raise ValueError("Invalid removed_files list")
+        sequence = data.setdefault("extraction_sequence", [])
+        if not isinstance(sequence, list) or any(
+            not isinstance(item, dict) or not isinstance(item.get("order"), int)
+            for item in sequence
+        ):
+            raise ValueError("Invalid extraction_sequence list")
+        instance.data = data
+        instance._extraction_order = max((item["order"] for item in sequence), default=0)
         return instance

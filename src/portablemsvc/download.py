@@ -3,6 +3,7 @@ import io
 import json
 import logging
 import os
+import re
 import time
 from contextlib import suppress
 from pathlib import Path
@@ -166,6 +167,8 @@ def _download_file(
     """
     # Normalize the hash
     expected_hash = expected_hash.lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", expected_hash):
+        raise ValueError(f"Invalid SHA256 for {original_name}")
 
     # Check if we already have this file in cache
     extension = Path(original_name).suffix

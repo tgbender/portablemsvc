@@ -98,3 +98,20 @@ def test_download_files_batch():
         assert paths["file2"].exists()
     except Exception as e:
         pytest.fail(f"download_files raised an exception: {e}")
+
+
+@pytest.mark.parametrize("bad_hash", ["../keep", "0" * 63, "g" * 64])
+def test_invalid_hash_cannot_escape_or_modify_cache(tmp_path, monkeypatch, bad_hash):
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    existing = tmp_path / "keep.vsix"
+    existing.write_bytes(b"must remain untouched")
+
+    def unexpected_download(*args, **kwargs):
+        pytest.fail("Invalid hash reached the network")
+
+    monkeypatch.setattr("portablemsvc.download._stream_download", unexpected_download)
+    with pytest.raises(ValueError, match="Invalid SHA256"):
+        download_file("https://example.test/payload", bad_hash, "payload.vsix", cache_dir=cache)
+    assert existing.read_bytes() == b"must remain untouched"
+    assert not list((cache / "downloads").glob("*.vsix"))
