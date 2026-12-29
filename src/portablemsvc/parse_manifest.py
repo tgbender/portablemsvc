@@ -10,11 +10,12 @@ from .config import (
 from .config import (
     first as _first,
 )
+from .manifest_2026 import PackageLookup, detect_vs_generation, resolve_msvc_2026
 from .manifest_items import get_msvc_packages, get_sdk_packages, resolve_redist_packages
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["parse_vs_manifest"]
+__all__ = ["parse_vs_manifest", "available_versions"]
 
 
 def _build_package_lookup(vs_manifest):
@@ -138,7 +139,7 @@ def _get_sdk_package_info(packages, sdk_pid):
                 return packages[dep_id][0]
         return None
     except (KeyError, IndexError) as e:
-        logger.error(f"Error getting SDK package info: {e}")
+        logger.debug("SDK package lookup failed: %s", e)
         raise ValueError(f"Failed to get SDK package information: {e}") from e
 
 
@@ -208,6 +209,7 @@ def parse_vs_manifest(
     targets: list[str] | None = None,
     msvc_version: str | None = None,
     sdk_version: str | None = None,
+    preview_tools: bool = False,
 ) -> dict[str, Any]:
     """
     Parse the Visual Studio manifest to determine what packages need to be downloaded.
@@ -232,99 +234,156 @@ def parse_vs_manifest(
         ValueError: If specified versions are not found or manifest is invalid
         KeyError: If required keys are missing from the manifest
     """
-    try:
-        if targets is None:
-            targets = ["x64"]
+    generation = detect_vs_generation(vs_manifest) if vs_manifest.get("info") else 2022
+    return _resolve_packages(
+        _build_package_lookup(vs_manifest),
+        generation,
+        host=host,
+        targets=targets or ["x64"],
+        msvc_version=msvc_version,
+        sdk_version=sdk_version,
+        preview_tools=preview_tools,
+    )
 
-        # Build package lookup
-        packages = _build_package_lookup(vs_manifest)
 
-        # Find available versions
+def available_versions(vs_manifest: dict[str, Any], *, full: bool = False) -> dict[str, list[str]]:
+    """Report versions selectable for x64 with the other component at its default."""
+    packages = _build_package_lookup(vs_manifest)
+    generation = detect_vs_generation(vs_manifest) if vs_manifest.get("info") else 2022
+    default = _resolve_packages(packages, generation)
+    compilers = []
+    sdks = []
+    for version in default["msvc_versions"]:
+        try:
+            selected = _resolve_packages(packages, generation, msvc_version=version)
+        except ValueError as error:
+            logger.debug("Skipping MSVC %s: %s", version, error)
+            continue
+        compilers.append(selected["selected_msvc"]["package_version"] if full else version)
+    for build in default["sdk_versions"]:
+        try:
+            _resolve_packages(packages, generation, sdk_version=build)
+        except ValueError as error:
+            logger.debug("Skipping SDK %s: %s", build, error)
+            continue
+        sdks.append(build)
+    return {"msvc": sorted(compilers), "sdk": sorted(sdks)}
+
+
+def _resolve_packages(
+    packages: PackageLookup,
+    generation: int,
+    *,
+    host: str = "x64",
+    targets: list[str] | None = None,
+    msvc_version: str | None = None,
+    sdk_version: str | None = None,
+    preview_tools: bool = False,
+) -> dict[str, Any]:
+    targets = targets or ["x64"]
+    sdk_versions = _find_sdk_versions(packages)
+
+    # Validate manifest version
+    if generation == 2026:
+        modern = resolve_msvc_2026(
+            packages, host, targets, msvc_version, preview_tools=preview_tools
+        )
+        msvc_versions = modern["msvc_versions"]
+        selected_msvc = modern["selected_msvc"]
+        msvc_packages = modern["msvc_packages"]
+        packages = modern["packages"]
+    else:
+        if preview_tools:
+            raise ValueError("--preview-tools requires --vs-version 2026")
         msvc_versions = _find_msvc_versions(packages)
-        sdk_versions = _find_sdk_versions(packages)
-
-        # Validate manifest version
         msvc_version = _validate_manifest_ver(msvc_versions, msvc_version)
-
-        # Select versions to use
         selected_msvc = _select_msvc_version(msvc_versions, msvc_version)
-        selected_sdk = _select_sdk_version(sdk_versions, sdk_version)
+    selected_sdk = _select_sdk_version(sdk_versions, sdk_version)
 
-        # Get package lists
+    # Get package lists
+    sdk_packages = get_sdk_packages(targets)
+
+    # Get SDK package info
+    sdk_pkg_info = _get_sdk_package_info(packages, selected_sdk["package_id"])
+    if not sdk_pkg_info:
+        raise ValueError("Could not find SDK package information")
+
+    selected_sdk["package_info"] = sdk_pkg_info
+    if generation == 2026:
+        selected_sdk["manifest_version"] = sdk_pkg_info["version"]
+    else:
+        _require_target_support(
+            packages, selected_msvc["package_version"], selected_sdk, host, targets
+        )
         msvc_packages = get_msvc_packages(selected_msvc["package_version"], host, targets)
-        sdk_packages = get_sdk_packages(targets)
-
-        # Resolve redist package dependencies
         msvc_packages = resolve_redist_packages(
             packages, msvc_packages, selected_msvc["package_version"], targets
         )
 
-        # Get SDK package info
-        sdk_pkg_info = _get_sdk_package_info(packages, selected_sdk["package_id"])
-        if not sdk_pkg_info:
-            raise ValueError("Could not find SDK package information")
+    # Extract payload information for MSVC packages
+    msvc_payloads: dict[str, dict[str, str]] = {}
+    for pkg in sorted(msvc_packages):
+        pkg_lower = pkg.lower()
+        if pkg_lower not in packages:
+            logger.warning(f"{pkg} ... !!! MISSING !!!")
+            continue
 
-        selected_sdk["package_info"] = sdk_pkg_info
+        p = _first(packages[pkg_lower], lambda p: p.get("language") in (None, "en-US"))
+        if p and "payloads" in p:
+            for payload in p["payloads"]:
+                filename = payload["fileName"]
+                url = payload["url"]
+                sha256 = payload["sha256"]
+                if (
+                    generation == 2026
+                    and filename in msvc_payloads
+                    and (msvc_payloads[filename]["sha256"].lower() != sha256.lower())
+                ):
+                    raise ValueError(f"Conflicting compiler payload filename: {filename}")
+                msvc_payloads[filename] = {
+                    "url": url,
+                    "sha256": sha256,
+                    "package": pkg,
+                }
 
-        _require_target_support(
-            packages, selected_msvc["package_version"], selected_sdk, host, targets
-        )
-
-        # Extract payload information for MSVC packages
-        msvc_payloads = {}
-        for pkg in sorted(msvc_packages):
-            pkg_lower = pkg.lower()
-            if pkg_lower not in packages:
-                logger.warning(f"{pkg} ... !!! MISSING !!!")
-                continue
-
-            p = _first(packages[pkg_lower], lambda p: p.get("language") in (None, "en-US"))
-            if p and "payloads" in p:
-                for payload in p["payloads"]:
-                    filename = payload["fileName"]
-                    url = payload["url"]
-                    sha256 = payload["sha256"]
-                    msvc_payloads[filename] = {
-                        "url": url,
-                        "sha256": sha256,
-                        "package": pkg,
-                    }
-
-        # Extract SDK package payloads
-        sdk_payloads = {}
-        sdk_pkg_info = selected_sdk.get("package_info")
-        if sdk_pkg_info and "payloads" in sdk_pkg_info:
-            for pkg in sorted(sdk_packages):
-                expected_filename = f"Installers/{pkg}"
-                payload = _first(
-                    sdk_pkg_info["payloads"],
-                    lambda p, expected_filename=expected_filename: (
-                        p["fileName"].replace("\\", "/") == expected_filename
-                    ),
+    # Extract SDK package payloads
+    sdk_payloads = {}
+    sdk_pkg_info = selected_sdk.get("package_info")
+    if sdk_pkg_info and "payloads" in sdk_pkg_info:
+        for pkg in sorted(sdk_packages):
+            expected_filename = f"Installers/{pkg}"
+            payload = _first(
+                sdk_pkg_info["payloads"],
+                lambda p, expected_filename=expected_filename: (
+                    p["fileName"].replace("\\", "/") == expected_filename
+                ),
+            )
+            if payload:
+                filename = pkg
+                url = payload["url"]
+                sha256 = payload["sha256"]
+                sdk_payloads[filename] = {
+                    "url": url,
+                    "sha256": sha256,
+                    "package": "sdk",
+                }
+            elif generation == 2026:
+                optional_header = any(
+                    f"Headers {arch}-" in pkg and arch not in targets
+                    for arch in ("x86", "x64", "arm", "arm64")
                 )
-                if payload:
-                    filename = pkg
-                    url = payload["url"]
-                    sha256 = payload["sha256"]
-                    sdk_payloads[filename] = {
-                        "url": url,
-                        "sha256": sha256,
-                        "package": "sdk",
-                    }
+                if not optional_header:
+                    raise ValueError(f"Required SDK payload not found: {pkg}")
 
-        # Return the parsed information including payloads
-        return {
-            "msvc_versions": msvc_versions,
-            "sdk_versions": sdk_versions,
-            "selected_msvc": selected_msvc,
-            "selected_sdk": selected_sdk,
-            "msvc_packages": msvc_packages,
-            "sdk_packages": sdk_packages,
-            "packages": packages,
-            "msvc_payloads": msvc_payloads,
-            "sdk_payloads": sdk_payloads,
-        }
-
-    except Exception as e:
-        logger.error(f"Error parsing VS manifest: {e}")
-        raise
+    # Return the parsed information including payloads
+    return {
+        "msvc_versions": msvc_versions,
+        "sdk_versions": sdk_versions,
+        "selected_msvc": selected_msvc,
+        "selected_sdk": selected_sdk,
+        "msvc_packages": msvc_packages,
+        "sdk_packages": sdk_packages,
+        "packages": packages,
+        "msvc_payloads": msvc_payloads,
+        "sdk_payloads": sdk_payloads,
+    }

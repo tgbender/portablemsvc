@@ -5,12 +5,12 @@ from pathlib import Path
 
 import typer
 
-from .config import ALL_HOSTS, ALL_TARGETS, DEFAULT_HOST, DEFAULT_TARGET
-from .controller import get_available_versions, install_msvc
+from .config import ALL_HOSTS, ALL_TARGETS, DEFAULT_HOST
+from .controller import install_msvc
 from .install_status import find_matching_install, get_installed_versions, locked_record
 from .lockfile import Lockfile
 from .manifest import get_license_url, get_vs_manifest
-from .parse_manifest import parse_vs_manifest
+from .parse_manifest import available_versions
 
 # setup a sane default logger
 logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stderr)
@@ -20,6 +20,12 @@ app = typer.Typer(
     name="portablemsvc",
     help="portable-msvc: manage, list and install MSVC toolchains.",
 )
+
+
+def _validate_vs_version(value: int) -> int:
+    if value not in (2022, 2026):
+        raise typer.BadParameter("must be 2022 or 2026")
+    return value
 
 
 @app.callback()
@@ -75,56 +81,27 @@ def search(
         "release", "--channel", help="Which channel to query (release|preview)"
     ),
     no_cache: bool = typer.Option(False, "--no-cache", help="Disable manifest cache"),
-    full: bool = typer.Option(False, "--full", help="Show full MSVC x.y.z.w build versions"),
+    full: bool = typer.Option(False, "--full", help="Show full MSVC build versions"),
     json_output: bool = typer.Option(False, "--json", help="Output as JSON"),
+    vs_version: int = typer.Option(
+        2022,
+        "--vs-version",
+        help="Visual Studio generation (2022|2026)",
+        callback=_validate_vs_version,
+    ),
 ) -> None:
     """Search available MSVC and Windows SDK versions."""
-    cache = not no_cache
-
-    if full:
-        # re-parse to get raw full build strings
-        vs_manifest, _ = get_vs_manifest(channel=channel, cache=cache)
-        parsed = parse_vs_manifest(
-            vs_manifest,
-            host=DEFAULT_HOST,
-            targets=[DEFAULT_TARGET],
-        )
-        full_versions = sorted(
-            ".".join(pid.split(".")[2:6]) for pid in parsed["msvc_versions"].values()
-        )
-        sdk_versions = sorted(parsed["sdk_versions"].keys())
-
-        if json_output:
-            import json
-
-            typer.echo(
-                json.dumps(
-                    {
-                        "msvc": full_versions,
-                        "sdk": sdk_versions,
-                    },
-                    indent=2,
-                )
-            )
-            return
-
-        typer.echo(f"MSVC full versions: {' '.join(full_versions)}")
-        typer.echo(f"SDK versions:  {' '.join(sdk_versions)}")
-        return
-
-    # default (major.minor) listing
-    versions = get_available_versions(channel=channel, cache=cache)
-    msvc_versions = sorted(versions["msvc"])
-    sdk_versions = sorted(versions["sdk"])
-
+    catalog, _ = get_vs_manifest(channel=channel, cache=not no_cache, vs_version=vs_version)
+    versions = available_versions(catalog, full=full)
     if json_output:
         import json
 
         typer.echo(json.dumps(versions, indent=2))
         return
 
-    typer.echo(f"MSVC versions: {' '.join(msvc_versions)}")
-    typer.echo(f"SDK versions:  {' '.join(sdk_versions)}")
+    label = "MSVC full versions" if full else "MSVC versions"
+    typer.echo(f"{label}: {' '.join(versions['msvc'])}")
+    typer.echo(f"SDK versions:  {' '.join(versions['sdk'])}")
 
 
 @app.command("install")
@@ -154,6 +131,15 @@ def install(
     output: str | None = typer.Option(
         None, "--output", help="Custom installation output directory"
     ),
+    vs_version: int = typer.Option(
+        2022,
+        "--vs-version",
+        help="Visual Studio generation (2022|2026)",
+        callback=_validate_vs_version,
+    ),
+    preview_tools: bool = typer.Option(
+        False, "--preview-tools", help="Select VS 2026 preview compiler tools"
+    ),
 ) -> None:
     """Install MSVC & Windows SDK into a portable layout."""
     # compute flags
@@ -178,7 +164,7 @@ def install(
             targets.append(t)
 
     # ——— LICENSE ACCEPTANCE ———
-    lic_url = get_license_url(channel=channel, cache=cache)
+    lic_url = get_license_url(channel=channel, cache=cache, vs_version=vs_version)
     typer.echo(f"License text available at:\n  {lic_url}\n")
     accepted = accept_license
     if not accepted:
@@ -198,6 +184,8 @@ def install(
         channel=channel,
         cache=cache,
         accept_license=accepted,
+        vs_version=vs_version,
+        preview_tools=preview_tools,
     )
 
 

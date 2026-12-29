@@ -30,7 +30,7 @@ from .install_status import (
 )
 from .lockfile import Lockfile
 from .manifest import get_vs_manifest
-from .parse_manifest import parse_vs_manifest
+from .parse_manifest import available_versions, parse_vs_manifest
 from .parse_msi import parse_msi_for_cabs
 
 logger = logging.getLogger(__name__)
@@ -135,21 +135,12 @@ def _preserve_external_lockfile(
                 logger.warning("Installation complete; old lockfile backup retained at %s", backup)
 
 
-def get_available_versions(*, channel: str = "release", cache: bool = True) -> dict[str, list[str]]:
-    """
-    Return dict with 'msvc' and 'sdk' listing the available versions
-    for the given channel.
-    """
-    vs_manifest, _ = get_vs_manifest(channel=channel, cache=cache)
-    parsed = parse_vs_manifest(
-        vs_manifest,
-        host=DEFAULT_HOST,
-        targets=[DEFAULT_TARGET],
-    )
-    return {
-        "msvc": sorted(parsed["msvc_versions"].keys()),
-        "sdk": sorted(parsed["sdk_versions"].keys()),
-    }
+def get_available_versions(
+    *, channel: str = "release", cache: bool = True, vs_version: int = 2022, full: bool = False
+) -> dict[str, list[str]]:
+    """List selectable compiler and SDK versions for the default host and target."""
+    catalog, _ = get_vs_manifest(channel=channel, cache=cache, vs_version=vs_version)
+    return available_versions(catalog, full=full)
 
 
 def install_msvc(
@@ -165,6 +156,8 @@ def install_msvc(
     lockfile_path: Path | None = None,
     accept_license: bool = False,
     msi_extractor: MsiExtractor | None = None,
+    vs_version: int = 2022,
+    preview_tools: bool = False,
 ) -> dict[str, Any]:
     """Resolve exact payloads, then finalize the toolchain before publishing it."""
     targets = list(dict.fromkeys(targets or [DEFAULT_TARGET]))
@@ -185,7 +178,7 @@ def install_msvc(
         _validate_replaceable_output_dir(output_dir)
 
     # 1) fetch & parse manifest so we know the actual full versions
-    vs_manifest, source_info = get_vs_manifest(channel=channel, cache=cache)
+    vs_manifest, source_info = get_vs_manifest(channel=channel, cache=cache, vs_version=vs_version)
 
     # Record source manifests in lockfile
     lockfile.set_source_manifests(
@@ -203,6 +196,7 @@ def install_msvc(
         targets=targets,
         msvc_version=msvc_version,
         sdk_version=sdk_version,
+        preview_tools=preview_tools,
     )
 
     # Record resolved versions in lockfile
@@ -214,6 +208,14 @@ def install_msvc(
         sdk_version=parsed["selected_sdk"]["version"],
         sdk_package_id=parsed["selected_sdk"]["package_id"],
     )
+
+    if vs_version == 2026:
+        lockfile.data["vs_version"] = vs_version
+        lockfile.data["preview_tools"] = preview_tools
+        for component in ("msvc", "sdk"):
+            lockfile.data["resolved"][component]["manifest_version"] = parsed[
+                f"selected_{component}"
+            ]["manifest_version"]
 
     # 2) skip if that exact full MSVC+SDK is already installed
     if not force:
