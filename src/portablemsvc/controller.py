@@ -5,7 +5,12 @@ from typing import Any
 from .config import CACHE_DIR, DATA_DIR, DEFAULT_HOST, DEFAULT_TARGET
 from .download import download_files
 from .download_manifest import download_manifest_files
-from .extract import MsiExtractor, extract_package_files
+from .extract import (
+    INSTALL_MARKER,
+    MsiExtractor,
+    _validate_replaceable_output_dir,
+    extract_package_files,
+)
 from .install import _generate_env_spec, _write_activation_scripts, install_msvc_components
 from .install_status import (
     get_installed_versions,
@@ -74,6 +79,8 @@ def install_msvc(
     # 0) license‐check: refuse to continue if no acceptance
     if not accept_license:
         raise RuntimeError("License not accepted; installation aborted.")
+    if output_dir is not None:
+        _validate_replaceable_output_dir(output_dir)
 
     if targets is None:
         targets = [DEFAULT_TARGET]
@@ -187,9 +194,11 @@ def install_msvc(
     # Save lockfile
     lockfile.set_env_spec(spec, output_dir)
     lockfile.set_install_id(install_result["install_id"])
-    lockfile_path = lockfile_path or (output_dir / "portablemsvc.lock")
-    lockfile.write(lockfile_path)
-    logger.info(f"Lockfile written to: {lockfile_path}")
+    local_lock = output_dir / "portablemsvc.lock"
+    lockfile.write(local_lock)
+    (output_dir / INSTALL_MARKER).write_text(install_result["install_id"], encoding="utf-8")
+    if lockfile_path is not None and lockfile_path.resolve() != local_lock.resolve():
+        lockfile.write(lockfile_path)
 
     # automatic registration into HKCU\Environment has been disabled;
     # run "portablemsvc register" manually if you want to set environment vars
@@ -215,6 +224,8 @@ def install_from_lockfile(
     """
     if not accept_license:
         raise RuntimeError("License not accepted; installation aborted.")
+    if output_dir is not None:
+        _validate_replaceable_output_dir(output_dir)
 
     logger.info(f"Loading lockfile from: {lockfile_path}")
     lockfile = Lockfile.load(lockfile_path)
@@ -305,6 +316,7 @@ def install_from_lockfile(
     lockfile.set_env_spec(spec, output_dir)
     lockfile.set_install_id(install_result["install_id"])
     lockfile.write(output_dir / "portablemsvc.lock")
+    (output_dir / INSTALL_MARKER).write_text(install_result["install_id"], encoding="utf-8")
 
     return {
         "already_installed": False,

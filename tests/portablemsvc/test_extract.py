@@ -164,17 +164,6 @@ def test_output_replacement_rejects_directory_with_only_vc_marker(tmp_path: Path
     assert (output / "VC").exists()
 
 
-def test_output_replacement_allows_existing_portablemsvc_install(tmp_path: Path):
-    output = tmp_path / "existing"
-    output.mkdir()
-    (output / "portablemsvc.lock").write_text(
-        json.dumps({"lockfile_version": "1.0"}),
-        encoding="utf-8",
-    )
-
-    _validate_replaceable_output_dir(output)
-
-
 @pytest.mark.parametrize(
     "name",
     [

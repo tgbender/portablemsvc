@@ -110,9 +110,10 @@ portablemsvc install
 By default, installs the latest x64 MSVC + SDK under:
 `%LOCALAPPDATA%\portable\msvc\msvc-<full_version>_sdk-<build>`
 
-If `--output` points at an existing directory, PortableMSVC will only replace it
-when it is empty or already looks like a PortableMSVC install. It refuses to
-replace arbitrary non-empty directories.
+Choose a dedicated directory for `--output`. A nonempty directory can be
+replaced only when it has a matching local installation marker or is a
+registered legacy kit with local activation metadata. A committed
+`portablemsvc.lock` alone never authorizes replacement.
 
 **Environment Variable Overrides:**
 

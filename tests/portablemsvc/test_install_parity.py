@@ -14,6 +14,7 @@ def _hash_tree(root: Path) -> dict[str, str]:
         "activate.xsh",
         "env.json",
         "portablemsvc.lock",
+        ".portablemsvc-install",
     }
     return {
         path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()

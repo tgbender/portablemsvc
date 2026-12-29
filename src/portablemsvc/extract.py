@@ -15,6 +15,7 @@ from plumbum import local
 from plumbum.commands import ProcessExecutionError
 
 from .config import CACHE_DIR, CONFIG_DIR, DATA_DIR, TEMP_DIR
+from .install_status import get_installed_versions
 from .lockfile import Lockfile
 from .parse_msi import extract_cab_names as _get_msi_cab_files
 
@@ -81,17 +82,31 @@ def _safe_artifact_name(name: str) -> str:
     return name
 
 
+INSTALL_MARKER = ".portablemsvc-install"
+
+
 def _looks_like_portablemsvc_output(path: Path) -> bool:
-    lockfile = path / "portablemsvc.lock"
-    if not lockfile.is_file():
+    """A version-controlled toolchain pin alone never establishes local ownership."""
+    if (path / ".git").exists():
         return False
-
     try:
-        lock_data = json.loads(lockfile.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        data = json.loads((path / "portablemsvc.lock").read_bytes())
+        if not isinstance(data, dict) or data.get("lockfile_version") != "1.0":
+            return False
+        install_id = data.get("install_id")
+        if not isinstance(install_id, str) or not install_id:
+            return False
+        marker = path / INSTALL_MARKER
+        if marker.exists():
+            return marker.read_text(encoding="utf-8") == install_id
+        # Legacy kits predate the marker. Require both the registered location
+        # and local metadata, even when the pin contains an ID.
+        if not (path / "env.json").is_file() or not (path / "activate.cmd").is_file():
+            return False
+    except (OSError, ValueError):
         return False
-
-    return lock_data.get("lockfile_version") == "1.0"
+    record = get_installed_versions().get(install_id)
+    return bool(record and record.get("path") and Path(record["path"]).resolve() == path.resolve())
 
 
 def _validate_replaceable_output_dir(output_dir: Path) -> None:
@@ -108,9 +123,11 @@ def _validate_replaceable_output_dir(output_dir: Path) -> None:
         Path(CONFIG_DIR).resolve(),
         Path(DATA_DIR).resolve(),
     }
-    if resolved in protected_dirs:
+    if any(resolved == d or resolved in d.parents for d in protected_dirs):
         raise ValueError(f"Refusing to replace protected directory: {output_dir}")
 
+    if not output_dir.exists():
+        return
     if not output_dir.is_dir():
         raise ValueError(f"Refusing to replace non-directory output path: {output_dir}")
 
