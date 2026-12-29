@@ -20,6 +20,18 @@
 - **Python 3.10+**
 - `msiexec.exe` on PATH only when using `PORTABLEMSVC_MSI_EXTRACTOR=msiexec` or `fallback`
 
+Channel and catalog downloads, including cached copies, require a valid Microsoft
+signature and authenticated timestamp. Windows checks certificate trust and
+revocation. Each chain must end at Microsoft Root Certificate Authority 2010
+or 2011. A valid historical timestamp allows an expired signing certificate.
+If trust or revocation status cannot be established, acquisition stops.
+Existing toolchains and lockfile replay work without fetching a new catalog.
+
+PortableMSVC checks the catalog name, build, type and generation against the
+signed channel before caching or using it. A stale build triggers a refresh.
+The separate raw catalog SHA-256 mismatch remains a warning after verification.
+Individual package downloads still require matching SHA-256 hashes.
+
 ## Installation
 
 ### Using UV (https://github.com/astral-sh/uv) _Recommended_

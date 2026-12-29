@@ -23,6 +23,33 @@ def test_channel_selects_its_catalog_entry(channel, entry_id):
     assert _parse_channel_manifest(manifest, channel) == ("https://example.test/catalog", "abc")
 
 
+def test_catalog_generations_have_separate_channel_caches(tmp_path, monkeypatch):
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from portablemsvc import manifest_signature
+    from portablemsvc.manifest import _download_channel_manifest
+
+    fetched = []
+
+    def get(url, **kwargs):
+        fetched.append(url)
+        name = "vs2026-release" if "/stable/" in url else "vs2022-release"
+        body = (
+            Path(__file__).parents[1] / "fixtures" / "signatures" / (name + ".chman")
+        ).read_bytes()
+        return SimpleNamespace(content=body, raise_for_status=lambda: None)
+
+    monkeypatch.setattr("portablemsvc.manifest.requests.get", get)
+    monkeypatch.setattr(manifest_signature, "_windows_chain", lambda *args: [])
+    legacy, _, _ = _download_channel_manifest(cache_dir=tmp_path)
+    modern, _, _ = _download_channel_manifest(cache_dir=tmp_path, vs_version=2026)
+    cached, _, _ = _download_channel_manifest(cache_dir=tmp_path)
+    assert legacy == cached
+    assert legacy != modern
+    assert fetched == ["https://aka.ms/vs/17/release/channel", "https://aka.ms/vs/stable/channel"]
+
+
 def test_get_vs_manifest_basic(tmp_path):
     """Test that get_vs_manifest runs to completion with default arguments."""
     try:
