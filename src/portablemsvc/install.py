@@ -6,6 +6,8 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from .install_status import (
     save_installed_version,
+    validate_install_layout,
+    validate_telemetry_removed,
 )
 
 if TYPE_CHECKING:
@@ -327,6 +329,8 @@ def install_msvc_components(
     _setup_debug_crt(output_dir, actual_vctools, host, targets)
     _setup_msdia140(output_dir, actual_vctools, host, targets)
     _cleanup_unnecessary_files(output_dir, actual_vctools, actual_sdk_ver, host, targets, lockfile)
+    validate_telemetry_removed(output_dir, actual_vctools, host, targets)
+    validate_install_layout(output_dir, actual_vctools, actual_sdk_ver, host, targets)
     _create_setup_batch_files(output_dir, actual_vctools, actual_sdk_ver, host, targets)
 
     # Collect tool versions (guarded with timeout)

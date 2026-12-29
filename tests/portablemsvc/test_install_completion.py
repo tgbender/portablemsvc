@@ -138,3 +138,22 @@ def test_order_selects_the_requested_primary_compiler(installation, first):
     assert Path(spec["CC"]).parent.name == pin.data["targets"][0]
     activation = CliRunner().invoke(cli.app, ["get-activate", "--lockfile", str(reversed_pin)])
     assert activation.exit_code == 0 and str(second) in activation.output
+
+
+@pytest.mark.parametrize("missing", ["kernel32.lib", "link.exe", "windows.h", "activate.ps1"])
+def test_replay_repairs_incomplete_kit(installation, missing):
+    source, output, _ = installation
+
+    def replay():
+        return controller.install_from_lockfile(
+            lockfile_path=source, output_dir=output, accept_license=True
+        )
+
+    first = replay()
+    required = next(output.rglob(missing))
+    assert replay()["already_installed"]
+    required.unlink()
+    replacement = replay()
+    assert not replacement["already_installed"]
+    assert replacement["install_id"] == first["install_id"]
+    assert required.is_file()

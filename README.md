@@ -122,6 +122,10 @@ The first requested target selects the primary compiler. Repeating a target
 preserves its first position. Installations with different target order or
 servicing payloads can coexist under separate default directories.
 
+Before publishing or reusing a kit, PortableMSVC checks required compiler tools,
+headers and libraries for every requested target. Finalization removes
+`vctip.exe` and `Microsoft.VisualStudio.Telemetry.dll` from the selected compiler bins.
+
 **Environment Variable Overrides:**
 
 | Variable                     | Purpose                                                                  |

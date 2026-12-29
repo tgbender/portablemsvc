@@ -237,6 +237,41 @@ def is_version_installed(
     return None
 
 
+def validate_telemetry_removed(output_dir: Path, version: str, host: str, targets: list[str]):
+    for target in targets:
+        bin_dir = output_dir / "VC/Tools/MSVC" / version / f"bin/Host{host}" / target
+        for name in ("vctip.exe", "Microsoft.VisualStudio.Telemetry.dll"):
+            if (bin_dir / name).exists():
+                raise RuntimeError(f"Telemetry artifact remains after cleanup: {bin_dir / name}")
+
+
+def validate_install_layout(
+    root: Path, msvc_version: str, sdk_version: str, host: str, targets: list[str]
+) -> None:
+    """Check required compiler/SDK capabilities before making the install visible."""
+    msvc = root / "VC/Tools/MSVC" / msvc_version
+    sdk = root / "Windows Kits/10"
+    required = [
+        msvc / "include/vcruntime.h",
+        sdk / "Include" / sdk_version / "ucrt/stdio.h",
+        sdk / "Include" / sdk_version / "um/windows.h",
+    ]
+    for target in targets:
+        required.extend(
+            msvc / f"bin/Host{host}" / target / name for name in ("cl.exe", "link.exe", "lib.exe")
+        )
+        required.extend(
+            [
+                msvc / "lib" / target / "libcmt.lib",
+                sdk / "Lib" / sdk_version / "ucrt" / target / "libucrt.lib",
+                sdk / "Lib" / sdk_version / "um" / target / "kernel32.lib",
+            ]
+        )
+    missing = [str(path.relative_to(root)) for path in required if not path.is_file()]
+    if missing:
+        raise ValueError(f"Incomplete compiler/SDK layout: {', '.join(missing)}")
+
+
 def find_matching_install(
     files: dict[str, str],
     host: str,
@@ -266,7 +301,9 @@ def find_matching_install(
             env = json.loads((root / "env.json").read_text(encoding="utf-8"))
             if lock["host"] != host or lock["targets"] != targets:
                 continue
-            if not (root / "activate.cmd").is_file() or not Path(env["CC"]).is_file():
+            if any(not (root / f"activate.{ext}").is_file() for ext in ("cmd", "ps1", "xsh")):
+                continue
+            if lock.get("install_id", install_id) != install_id:
                 continue
             recorded = {f["filename"].lower(): f["sha256"].lower() for f in lock["files"]}
             if cab_hashes is None:
@@ -282,15 +319,16 @@ def find_matching_install(
                     if name.endswith(".cab")
                 ):
                     continue
-            compiler_root = Path(env["CC"]).parent.parent
-            if any(
-                (compiler_root / target / name).exists()
-                for target in targets
-                for name in ("vctip.exe", "Microsoft.VisualStudio.Telemetry.dll")
-            ):
+            version = record["msvc_vctools_version"]
+            expected_cc = (
+                root / "VC/Tools/MSVC" / version / f"bin/Host{host}" / targets[0] / "cl.exe"
+            )
+            if Path(env["CC"]) != expected_cc:
                 continue
+            validate_install_layout(root, version, record["sdk_version"], host, targets)
+            validate_telemetry_removed(root, version, host, targets)
             return install_id, record
-        except (OSError, ValueError, KeyError, TypeError) as error:
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
             logger.warning("Skipping unusable installation %s: %s", root, error)
             continue
     return None

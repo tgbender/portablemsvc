@@ -8,10 +8,25 @@ from portablemsvc.lockfile import Lockfile
 
 def recorded_install(tmp_path):
     root = tmp_path / "installed"
-    binary = root / "VC/bin/Hostx64/x64/cl.exe"
+    compiler = root / "VC/Tools/MSVC/14.44.35207"
+    binary = compiler / "bin/Hostx64/x64/cl.exe"
     binary.parent.mkdir(parents=True)
     binary.write_bytes(b"compiler")
-    (root / "activate.cmd").touch()
+    for name in ("link.exe", "lib.exe"):
+        binary.with_name(name).touch()
+    sdk = root / "Windows Kits/10"
+    for path in (
+        compiler / "include/vcruntime.h",
+        compiler / "lib/x64/libcmt.lib",
+        sdk / "Include/10.0.26100.0/ucrt/stdio.h",
+        sdk / "Include/10.0.26100.0/um/windows.h",
+        sdk / "Lib/10.0.26100.0/ucrt/x64/libucrt.lib",
+        sdk / "Lib/10.0.26100.0/um/x64/kernel32.lib",
+    ):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    for script in ("activate.cmd", "activate.ps1", "activate.xsh"):
+        (root / script).touch()
     (root / "env.json").write_text(json.dumps({"CC": str(binary)}))
     files = {"compiler.vsix": "a" * 64, "sdk.msi": "b" * 64, "sdk.cab": "c" * 64}
     lock = {
@@ -29,7 +44,19 @@ def recorded_install(tmp_path):
     }
     (root / "portablemsvc.lock").write_text(json.dumps(lock))
     db = tmp_path / "installed.json"
-    db.write_text(json.dumps({"existing": {"path": str(root), "host": "x64", "targets": ["x64"]}}))
+    db.write_text(
+        json.dumps(
+            {
+                "existing": {
+                    "path": str(root),
+                    "host": "x64",
+                    "targets": ["x64"],
+                    "msvc_vctools_version": "14.44.35207",
+                    "sdk_version": "10.0.26100.0",
+                }
+            }
+        )
+    )
     return root, db, files
 
 
@@ -57,7 +84,7 @@ def test_servicing_cab_change_prevents_normal_reuse(tmp_path):
 
 def test_partial_or_telemetry_containing_install_is_not_reused(tmp_path):
     root, db, files = recorded_install(tmp_path)
-    telemetry = root / "VC/bin/Hostx64/x64/vctip.exe"
+    telemetry = root / "VC/Tools/MSVC/14.44.35207/bin/Hostx64/x64/vctip.exe"
     telemetry.touch()
     assert find_matching_install(files, "x64", ["x64"], db_path=db) is None
     telemetry.unlink()
