@@ -1,6 +1,7 @@
 import json
 import logging
 import shutil
+import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -286,6 +287,9 @@ def install_msvc_components(
     sdk_build_number: str,
     sdk_version: str,
     lockfile: Optional["Lockfile"] = None,
+    *,
+    record_install: bool = True,
+    install_id: str | None = None,
 ) -> dict[str, Any]:
     """
     Install MSVC components after extraction.
@@ -337,16 +341,20 @@ def install_msvc_components(
     tool_versions = _collect_tool_versions(output_dir, actual_vctools, host, targets, lockfile)
 
     # Save installation record
-    install_id = save_installed_version(
-        output_dir=output_dir,
-        msvc_toolset_version=actual_toolset,
-        msvc_package_version=actual_package,
-        msvc_vctools_version=actual_vctools,
-        sdk_version=actual_sdk_ver,
-        sdk_build_number=actual_build_num,
-        host=host,
-        targets=targets,
-    )
+    if record_install:
+        install_id = save_installed_version(
+            output_dir=output_dir,
+            msvc_toolset_version=actual_toolset,
+            msvc_package_version=actual_package,
+            msvc_vctools_version=actual_vctools,
+            sdk_version=actual_sdk_ver,
+            sdk_build_number=actual_build_num,
+            host=host,
+            targets=targets,
+            install_id=install_id,
+        )
+    else:
+        install_id = install_id or str(uuid.uuid4())
 
     return {
         "msvc_toolset_version": actual_toolset,
@@ -455,6 +463,8 @@ def _generate_env_spec(
     sdk_build_number: str,
     sdk_version: str,
     tool_versions: dict[str, str] | None = None,
+    *,
+    write_dir: Path | None = None,
 ) -> dict[str, Any]:
     """
     Build and write install_root/env.json describing all env vars
@@ -501,7 +511,8 @@ def _generate_env_spec(
     # Add MSVC CRT redist folders to PATH if present (runtime DLLs)
     # Layout example:
     #   VC/Redist/MSVC/<redist_version>/<arch>/Microsoft.VC*.CRT/
-    redist_root = install_root / "VC" / "Redist" / "MSVC"
+    layout_root = write_dir or install_root
+    redist_root = layout_root / "VC" / "Redist" / "MSVC"
     if redist_root.exists():
         for ver_dir in sorted(p for p in redist_root.iterdir() if p.is_dir()):
             for tgt in targets:
@@ -510,7 +521,7 @@ def _generate_env_spec(
                     continue
                 for crt_dir in arch_root.glob("Microsoft.VC*.CRT"):
                     if crt_dir.is_dir():
-                        path_entries.append(str(crt_dir))
+                        path_entries.append(str(install_root / crt_dir.relative_to(layout_root)))
 
     path_entries.append(str(install_root / "Windows Kits" / "10" / "bin" / sdk_version / host))
     path_entries.append(
@@ -545,8 +556,8 @@ def _generate_env_spec(
         spec["TOOL_VERSIONS"] = tool_versions
 
     # persist JSON
-    install_root.mkdir(parents=True, exist_ok=True)
-    (install_root / "env.json").write_text(json.dumps(spec, indent=2))
+    layout_root.mkdir(parents=True, exist_ok=True)
+    (layout_root / "env.json").write_text(json.dumps(spec, indent=2))
     return spec
 
 

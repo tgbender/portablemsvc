@@ -157,3 +157,198 @@ def test_replay_repairs_incomplete_kit(installation, missing):
     assert not replacement["already_installed"]
     assert replacement["install_id"] == first["install_id"]
     assert required.is_file()
+
+
+@pytest.mark.parametrize("failure", ["activation", "lockfile"])
+def test_metadata_failure_does_not_record_installation(installation, monkeypatch, failure):
+    source, output, db = installation
+
+    def fail(*args, **kwargs):
+        raise OSError("simulated metadata failure")
+
+    if failure == "activation":
+        monkeypatch.setattr(controller, "_write_activation_scripts", fail)
+    else:
+        monkeypatch.setattr(Lockfile, "write", fail)
+    with pytest.raises(OSError, match="simulated metadata failure"):
+        controller.install_from_lockfile(
+            lockfile_path=source, output_dir=output, accept_license=True
+        )
+    assert not db.exists()
+    assert not output.exists()
+
+
+def test_database_is_written_after_activation_and_lockfile(installation):
+    source, output, db = installation
+    result = controller.install_from_lockfile(
+        lockfile_path=source, output_dir=output, accept_license=True
+    )
+    record = json.loads(db.read_text())[result["install_id"]]
+    assert record["path"] == str(output.resolve())
+    assert (output / "activate.cmd").exists()
+    assert (
+        json.loads((output / "portablemsvc.lock").read_text())["install_id"] == result["install_id"]
+    )
+    assert not next(output.rglob("cl.exe")).with_name("vctip.exe").exists()
+    assert json.loads((output / "env.json").read_text())["CC"] == str(next(output.rglob("cl.exe")))
+
+
+@pytest.mark.parametrize("failure", ["activation", "lockfile", "publication", "database"])
+def test_replacement_failure_preserves_old_directory_and_database(
+    installation, monkeypatch, failure
+):
+    source, output, db = installation
+    output.mkdir()
+    (output / "portablemsvc.lock").write_text('{"lockfile_version":"1.0","install_id":"old"}')
+    (output / ".portablemsvc-install").write_text("old")
+    (output / "old-compiler").write_bytes(b"previous installation")
+    db.parent.mkdir()
+    old_db = {"old": {"path": str(output), "host": "x64", "targets": ["x64"]}}
+    db.write_text(json.dumps(old_db))
+
+    def fail(*args, **kwargs):
+        raise OSError("simulated failure")
+
+    if failure == "activation":
+        monkeypatch.setattr(controller, "_write_activation_scripts", fail)
+    elif failure == "lockfile":
+        monkeypatch.setattr(Lockfile, "write", fail)
+    elif failure == "database":
+        monkeypatch.setattr("portablemsvc.install_status._atomic_write_json", fail)
+    else:
+        rename = Path.rename
+
+        def failing_publish(self, target):
+            if target == output and not (self / "old-compiler").exists():
+                fail()
+            return rename(self, target)
+
+        monkeypatch.setattr(Path, "rename", failing_publish)
+    with pytest.raises(OSError, match="simulated failure"):
+        controller.install_from_lockfile(
+            lockfile_path=source, output_dir=output, accept_license=True
+        )
+    assert (output / "old-compiler").read_bytes() == b"previous installation"
+    assert json.loads(db.read_text()) == old_db
+
+
+def test_missing_target_libraries_cannot_be_published(installation):
+    source, output, db = installation
+    data = json.loads(source.read_text())
+    data["targets"] = ["x64", "x86"]
+    source.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="Incomplete compiler/SDK layout"):
+        controller.install_from_lockfile(
+            lockfile_path=source, output_dir=output, accept_license=True
+        )
+    assert not output.exists()
+    assert not db.exists()
+
+
+@pytest.mark.parametrize("previous_lockfile", [False, True])
+@pytest.mark.parametrize("failure", ["database", "external-lockfile"])
+@pytest.mark.parametrize("location", ["external", "inside-output", "external-dotdot"])
+def test_replacement_failure_restores_external_lockfile(
+    installation, monkeypatch, previous_lockfile, failure, location
+):
+    source, output, db = installation
+    output.mkdir()
+    (output / "portablemsvc.lock").write_text('{"lockfile_version":"1.0","install_id":"old"}')
+    (output / ".portablemsvc-install").write_text("old")
+    (output / "old-compiler").write_bytes(b"previous installation")
+    db.parent.mkdir()
+    old_db = {"old": {"path": str(output), "host": "x64", "targets": ["x64"]}}
+    db.write_text(json.dumps(old_db))
+    external = (source.parent if location == "external" else output) / "exported.lock"
+    if location == "external-dotdot":
+        external = output / ".." / "exported.lock"
+    old_bytes = source.read_bytes() + b"\r\n  "
+    if previous_lockfile:
+        external.write_bytes(old_bytes)
+
+    if failure == "database":
+
+        def fail_database(*args, **kwargs):
+            raise OSError("simulated database failure")
+
+        monkeypatch.setattr(controller, "_record_completed_install", fail_database)
+    else:
+        write = Lockfile.write
+
+        def fail_external_write(self, path):
+            write(self, path)
+            if path.resolve() == external.resolve():
+                raise OSError("simulated external-lockfile failure")
+
+        monkeypatch.setattr(Lockfile, "write", fail_external_write)
+
+    lock = Lockfile.load(source)
+    filename = lock.data["files"][0]["filename"]
+    with pytest.raises(OSError, match="simulated .* failure"):
+        controller._complete_install(
+            {filename: source.parent / filename},
+            output,
+            "x64",
+            ["x64"],
+            lock,
+            lockfile_path=external,
+        )
+    assert (output / "old-compiler").read_bytes() == b"previous installation"
+    assert json.loads(db.read_text()) == old_db
+    if previous_lockfile:
+        assert external.read_bytes() == old_bytes
+    else:
+        assert not external.exists()
+    assert not list(external.parent.glob(".backup-*"))
+
+
+@pytest.mark.parametrize("location", ["external", "inside-output"])
+def test_successful_install_exports_the_completed_lockfile(installation, location):
+    source, output, db = installation
+    external = (source.parent if location == "external" else output) / "locks" / "exported.lock"
+    lock = Lockfile.load(source)
+    filename = lock.data["files"][0]["filename"]
+    result = controller._complete_install(
+        {filename: source.parent / filename},
+        output,
+        "x64",
+        ["x64"],
+        lock,
+        lockfile_path=external,
+    )
+    assert external.read_bytes() == (output / "portablemsvc.lock").read_bytes()
+    assert json.loads(external.read_bytes())["install_id"] == result["install_id"]
+    assert result["install_id"] in json.loads(db.read_bytes())
+
+
+@pytest.mark.parametrize("length", [239, 244, 249])
+@pytest.mark.parametrize("long_parent", [False, True])
+def test_single_short_stage_preserves_supported_paths(
+    installation, monkeypatch, length, long_parent
+):
+    from portablemsvc import extract
+
+    source, _, _ = installation
+    member = "VC/Tools/MSVC/14.44.35207/bin/Hostx64/x64/Microsoft.VisualStudio.Telemetry.dll"
+    extra = length - len(str(source.parent / member)) - 1
+    if extra < 4:
+        pytest.skip("test root already exceeds requested length")
+    path = source.parent / ("d" * extra)
+    if long_parent:
+        path = source.parent / ("p" * (extra - 2)) / "k"
+    assert len(str(path / member)) == length
+    seen = []
+    extract_zip = extract._extract_zip_file
+
+    def observe(archive, stage):
+        seen.append(stage)
+        return extract_zip(archive, stage)
+
+    monkeypatch.setattr(extract, "_extract_zip_file", observe)
+    controller.install_from_lockfile(lockfile_path=source, output_dir=path, accept_license=True)
+    assert len(seen) == 1
+    assert seen[0].parent == path.parent
+    assert len(str(seen[0] / member)) <= length + 9  # legacy extractor overhead
+    assert not seen[0].exists()
+    assert (path / "activate.cmd").is_file()
+    assert Path(json.loads((path / "env.json").read_bytes())["CC"]).is_relative_to(path)

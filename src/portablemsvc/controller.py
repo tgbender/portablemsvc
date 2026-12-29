@@ -1,7 +1,14 @@
 import json
 import logging
+import os
+import shutil
+import uuid
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path, PureWindowsPath
 from typing import Any
+
+from filelock import FileLock
 
 from .config import CACHE_DIR, DATA_DIR, DEFAULT_HOST, DEFAULT_TARGET
 from .download import download_files
@@ -10,13 +17,16 @@ from .extract import (
     INSTALL_MARKER,
     MsiExtractor,
     _validate_replaceable_output_dir,
-    extract_package_files,
+    extract_into_stage,
+    publish_directory,
+    staged_install,
 )
 from .install import _generate_env_spec, _write_activation_scripts, install_msvc_components
 from .install_status import (
     find_matching_install,
     get_installed_versions,
     installation_key,
+    save_installed_version,
 )
 from .lockfile import Lockfile
 from .manifest import get_vs_manifest
@@ -42,6 +52,70 @@ def _default_output_dir(lockfile: Lockfile, package_version: str, sdk_build: str
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass
     return root.with_name(f"{root.name}_{data['host']}_{'-'.join(data['targets'])}_{key[:12]}")
+
+
+def _record_completed_install(root: Path, result: dict[str, Any], host: str, targets: list[str]):
+    save_installed_version(
+        output_dir=root,
+        msvc_toolset_version=result["msvc_toolset_version"],
+        msvc_package_version=result["msvc_package_version"],
+        msvc_vctools_version=result["msvc_vctools_version"],
+        sdk_version=result["sdk_version"],
+        sdk_build_number=result["sdk_build_number"],
+        host=host,
+        targets=targets,
+        install_id=result["install_id"],
+    )
+
+
+def _install_id_for_output(root: Path) -> str | None:
+    return next(
+        (
+            iid
+            for iid, rec in get_installed_versions().items()
+            if Path(rec["path"]).resolve() == root.resolve()
+        ),
+        None,
+    )
+
+
+@contextmanager
+def _preserve_external_lockfile(
+    path: Path | None, output_dir: Path
+) -> Generator[Path | None, None, None]:
+    """Roll back exported metadata with the installation, preserving exact bytes."""
+    if path is not None:
+        # Collapse dot segments without following a symlink at the export path.
+        path = Path(os.path.abspath(path))
+    if path is None or path.is_relative_to(output_dir):
+        # Files inside the installation are covered by directory rollback.
+        yield path
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with FileLock(str(path) + ".lock", timeout=60):
+        backup = path.with_name(f".backup-{uuid.uuid4().hex[:12]}")
+        if backup.exists() or backup.is_symlink():
+            raise FileExistsError(backup)
+        if path.exists() or path.is_symlink():
+            shutil.copy2(path, backup, follow_symlinks=False)
+        try:
+            yield path
+        except BaseException:
+            try:
+                if backup.exists() or backup.is_symlink():
+                    backup.replace(path)
+                else:
+                    path.unlink(missing_ok=True)
+            except OSError as error:
+                raise RuntimeError(
+                    f"External lockfile rollback failed for {path}; backup path: {backup}"
+                ) from error
+            raise
+        else:
+            try:
+                backup.unlink(missing_ok=True)
+            except OSError:
+                logger.warning("Installation complete; old lockfile backup retained at %s", backup)
 
 
 def get_available_versions(*, channel: str = "release", cache: bool = True) -> dict[str, list[str]]:
@@ -75,16 +149,7 @@ def install_msvc(
     accept_license: bool = False,
     msi_extractor: MsiExtractor | None = None,
 ) -> dict[str, Any]:
-    """
-    Full portable-MSVC installation:
-      1) check DB for existing install (unless force=True)
-      2) download & parse VS manifest
-      3) download ZIPs and MSIs
-      4) scan MSIs for embedded CABs & download those
-      5) extract everything
-      6) post-extract setup (CRT, msdia, cleanup, batch files)
-      7) record in installed.json
-    """
+    """Resolve exact payloads, then finalize the toolchain before publishing it."""
     targets = list(dict.fromkeys(targets or [DEFAULT_TARGET]))
     # Initialize lockfile
     lockfile = Lockfile(
@@ -175,68 +240,17 @@ def install_msvc(
 
     all_files = {**files_map, **cab_downloads}
 
-    # 5) extract into final output_dir
-    msvc_toolset = parsed["selected_msvc"]["toolset_version"]
-    msvc_package = parsed["selected_msvc"]["package_version"]
-    sdk_build = parsed["selected_sdk"]["build_number"]
-    sdk_ver = parsed["selected_sdk"]["version"]
-    if output_dir is None:
-        output_dir = _default_output_dir(lockfile, msvc_package, sdk_build)
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    logger.info(f"Extracting all packages to: {output_dir}")
-    extracted = extract_package_files(
+    # 5) complete the installation in staging
+    return _complete_install(
         all_files,
         output_dir,
-        lockfile=lockfile,
+        host,
+        targets,
+        lockfile,
         msi_extractor=msi_extractor,
+        lockfile_path=lockfile_path,
+        record_extraction=True,
     )
-
-    # 6) post-extract install steps
-    install_result = install_msvc_components(
-        output_dir,
-        extracted,
-        host,
-        targets,
-        msvc_toolset_version=msvc_toolset,
-        msvc_package_version=msvc_package,
-        sdk_build_number=sdk_build,
-        sdk_version=sdk_ver,
-        lockfile=lockfile,
-    )
-
-    # emit env.json so registry_helpers and activation scripts know exactly what to set
-    spec = _generate_env_spec(
-        output_dir,
-        host,
-        targets,
-        install_result["msvc_toolset_version"],
-        install_result["msvc_package_version"],
-        install_result["msvc_vctools_version"],
-        install_result["sdk_build_number"],
-        install_result["sdk_version"],
-        tool_versions=install_result.get("tool_versions"),
-    )
-    _write_activation_scripts(output_dir, spec)
-
-    # Save lockfile
-    lockfile.set_env_spec(spec, output_dir)
-    lockfile.set_install_id(install_result["install_id"])
-    local_lock = output_dir / "portablemsvc.lock"
-    lockfile.write(local_lock)
-    (output_dir / INSTALL_MARKER).write_text(install_result["install_id"], encoding="utf-8")
-    if lockfile_path is not None and lockfile_path.resolve() != local_lock.resolve():
-        lockfile.write(lockfile_path)
-
-    # automatic registration into HKCU\Environment has been disabled;
-    # run "portablemsvc register" manually if you want to set environment vars
-
-    return {
-        "already_installed": False,
-        "install_id": install_result["install_id"],
-        "path": str(output_dir),
-        **install_result,
-    }
 
 
 def install_from_lockfile(
@@ -260,13 +274,8 @@ def install_from_lockfile(
     lockfile = Lockfile.load(lockfile_path)
     lock_data = lockfile.to_dict()
 
-    resolved = lock_data.get("resolved", {})
-    msvc_toolset_ver = resolved.get("msvc", {}).get("toolset_version", "unknown")
-    msvc_package_ver = resolved.get("msvc", {}).get("package_version", "unknown")
-    sdk_build_num = resolved.get("sdk", {}).get("build_number", "unknown")
-    sdk_full_ver = resolved.get("sdk", {}).get("version", "unknown")
-    host = lock_data.get("host", "x64")
-    targets = lock_data.get("targets", [host])
+    host = lock_data["host"]
+    targets = lock_data["targets"]
 
     # Check if already installed (same as normal flow)
     match = find_matching_install(
@@ -284,9 +293,6 @@ def install_from_lockfile(
             **inst,
         }
 
-    if output_dir is None:
-        output_dir = _default_output_dir(lockfile, msvc_package_ver, sdk_build_num)
-
     # Build download list from lockfile entries
     files_to_download = {}
     for file_entry in lock_data.get("files", []):
@@ -301,60 +307,73 @@ def install_from_lockfile(
     logger.info(f"Downloading {len(files_to_download)} files from lockfile")
     downloaded_files = download_files(files_to_download, cache_dir=Path(CACHE_DIR))
 
-    # Build files_map compatible with extract_package_files
-    # (maps original filename -> local cached path, same shape as normal flow)
-    files_map: dict[str, Path] = {}
-    for filename, cached_path in downloaded_files.items():
-        files_map[filename] = cached_path
-
-    # Extract using the same function as the normal flow
-    logger.info(f"Extracting all packages to: {output_dir}")
-    extracted = extract_package_files(
-        files_map,
-        output_dir,
-        msi_extractor=msi_extractor,
+    return _complete_install(
+        downloaded_files, output_dir, host, targets, lockfile, msi_extractor=msi_extractor
     )
 
-    # Post-extract install (debug CRT, msdia140, cleanup, batch files, tool versions)
-    install_result = install_msvc_components(
-        output_dir,
-        extracted,
-        host,
-        targets,
-        msvc_toolset_version=msvc_toolset_ver,
-        msvc_package_version=msvc_package_ver,
-        sdk_build_number=sdk_build_num,
-        sdk_version=sdk_full_ver,
-        lockfile=lockfile,
-    )
 
-    # Generate env spec and activation scripts (same as normal flow)
-    spec = _generate_env_spec(
-        output_dir,
-        host,
-        targets,
-        install_result["msvc_toolset_version"],
-        install_result["msvc_package_version"],
-        install_result["msvc_vctools_version"],
-        install_result["sdk_build_number"],
-        install_result["sdk_version"],
-        tool_versions=install_result.get("tool_versions"),
-    )
-    _write_activation_scripts(output_dir, spec)
-
-    # Write an updated copy of the lockfile that describes this install.
-    lockfile.set_env_spec(spec, output_dir)
-    lockfile.set_install_id(install_result["install_id"])
-    lockfile.write(output_dir / "portablemsvc.lock")
-    (output_dir / INSTALL_MARKER).write_text(install_result["install_id"], encoding="utf-8")
-
-    return {
-        "already_installed": False,
-        "install_id": install_result["install_id"],
-        "path": str(output_dir),
-        "msvc_toolset_version": install_result["msvc_toolset_version"],
-        "msvc_package_version": install_result["msvc_package_version"],
-        "msvc_vctools_version": install_result["msvc_vctools_version"],
-        "sdk_version": install_result["sdk_version"],
-        "sdk_build_number": install_result["sdk_build_number"],
-    }
+def _complete_install(
+    files_map: dict[str, Path],
+    output_dir: Path | None,
+    host: str,
+    targets: list[str],
+    lockfile: Lockfile,
+    *,
+    msi_extractor: MsiExtractor | None = None,
+    lockfile_path: Path | None = None,
+    record_extraction: bool = False,
+) -> dict[str, Any]:
+    resolved = lockfile.to_dict()["resolved"]
+    if output_dir is None:
+        output_dir = _default_output_dir(
+            lockfile, resolved["msvc"]["package_version"], resolved["sdk"]["build_number"]
+        )
+    output_dir = output_dir.resolve()
+    with staged_install(output_dir) as stage:
+        extracted = extract_into_stage(
+            files_map,
+            stage,
+            lockfile=lockfile if record_extraction else None,
+            msi_extractor=msi_extractor,
+        )
+        result = install_msvc_components(
+            stage,
+            extracted,
+            host,
+            targets,
+            msvc_toolset_version=resolved["msvc"]["toolset_version"],
+            msvc_package_version=resolved["msvc"]["package_version"],
+            sdk_build_number=resolved["sdk"]["build_number"],
+            sdk_version=resolved["sdk"]["version"],
+            lockfile=lockfile,
+            record_install=False,
+            install_id=_install_id_for_output(output_dir),
+        )
+        spec = _generate_env_spec(
+            output_dir,
+            host,
+            targets,
+            result["msvc_toolset_version"],
+            result["msvc_package_version"],
+            result["msvc_vctools_version"],
+            result["sdk_build_number"],
+            result["sdk_version"],
+            tool_versions=result.get("tool_versions"),
+            write_dir=stage,
+        )
+        _write_activation_scripts(stage, spec)
+        lockfile.set_env_spec(spec, output_dir)
+        lockfile.set_install_id(result["install_id"])
+        lockfile.write(stage / "portablemsvc.lock")
+        (stage / INSTALL_MARKER).write_text(result["install_id"], encoding="utf-8")
+        with (
+            _preserve_external_lockfile(lockfile_path, output_dir) as lockfile_path,
+            publish_directory(stage, output_dir),
+        ):
+            if (
+                lockfile_path is not None
+                and lockfile_path.resolve() != output_dir / "portablemsvc.lock"
+            ):
+                lockfile.write(lockfile_path)
+            _record_completed_install(output_dir, result, host, targets)
+    return {"already_installed": False, "path": str(output_dir), **result}

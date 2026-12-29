@@ -126,6 +126,12 @@ Before publishing or reusing a kit, PortableMSVC checks required compiler tools,
 headers and libraries for every requested target. Finalization removes
 `vctip.exe` and `Microsoft.VisualStudio.Telemetry.dll` from the selected compiler bins.
 
+Installation uses one short staging directory next to the destination. PortableMSVC
+prepares the compiler, activation scripts and metadata there before replacing an
+existing kit. It retains the old kit until the exported lockfile and installation
+database are saved, and rolls back on a handled failure. A process interruption
+can leave a staging or backup directory for manual recovery.
+
 **Environment Variable Overrides:**
 
 | Variable                     | Purpose                                                                  |

@@ -5,6 +5,7 @@ import logging
 import os
 import shutil
 import tempfile
+import uuid
 import zipfile
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
@@ -325,6 +326,53 @@ def _extract_msi_file(msi_path: Path, destination: Path) -> set[Path]:
     return MsiexecMsiExtractor().extract(msi_path, destination)
 
 
+@contextmanager
+def staged_install(output_dir: Path) -> Generator[Path, None, None]:
+    """Use one short, same-volume sibling even for long or suffixed kit names."""
+    output_dir = output_dir.resolve()
+    _validate_replaceable_output_dir(output_dir)
+    output_dir.parent.mkdir(parents=True, exist_ok=True)
+    stage = Path(tempfile.mkdtemp(prefix=".", dir=output_dir.parent))
+    try:
+        yield stage
+    finally:
+        if stage.exists():
+            shutil.rmtree(stage)
+
+
+@contextmanager
+def publish_directory(stage: Path, destination: Path) -> Generator[None, None, None]:
+    """Keep the old directory until publication and the caller's DB write succeed."""
+    backup = destination.with_name(f".b{uuid.uuid4().hex[:8]}")
+    if backup.exists() or backup.is_symlink():
+        raise FileExistsError(backup)
+    _validate_replaceable_output_dir(destination)
+    if destination.exists():
+        destination.rename(backup)
+    published = False
+    try:
+        stage.rename(destination)
+        published = True
+        yield
+    except BaseException:
+        try:
+            if published:
+                destination.rename(stage)
+            if backup.exists():
+                backup.rename(destination)
+        except OSError as exc:
+            raise RuntimeError(
+                f"Could not restore installation; backup retained at {backup}"
+            ) from exc
+        raise
+    else:
+        if backup.exists():
+            try:
+                shutil.rmtree(backup)
+            except OSError:
+                logger.warning("Installation complete; old backup retained at %s", backup)
+
+
 def extract_package_files(
     files_map: dict[str, Path],
     output_dir: Path,
@@ -333,89 +381,78 @@ def extract_package_files(
     lockfile: Lockfile | None = None,
     msi_extractor: MsiExtractor | None = None,
 ) -> dict[str, set[Path]]:
-    """
-    Extract package files from their cached locations to the output directory.
-    Uses a temporary working directory that gets renamed to the final output directory.
-    """
+    """Standalone extraction has the same single publication boundary as installation."""
     output_dir = output_dir.resolve()
-    # Create a temporary working directory next to the output directory
-    import uuid
+    with staged_install(output_dir) as stage:
+        results = extract_into_stage(
+            files_map, stage, extract_msvc, extract_sdk, lockfile, msi_extractor
+        )
+        relocated = {
+            kind: {output_dir / p.relative_to(stage) for p in paths}
+            for kind, paths in results.items()
+        }
+        with publish_directory(stage, output_dir):
+            return relocated
 
-    temp_output_dir = output_dir.with_name(f"{output_dir.name}_{uuid.uuid4().hex[:8]}")
-    temp_output_dir.mkdir(parents=True, exist_ok=True)
+
+def extract_into_stage(
+    files_map: dict[str, Path],
+    stage: Path,
+    extract_msvc: bool = True,
+    extract_sdk: bool = True,
+    lockfile: Lockfile | None = None,
+    msi_extractor: MsiExtractor | None = None,
+) -> dict[str, set[Path]]:
+    """Extract directly into a caller-owned staging directory."""
     msi_extractor = msi_extractor or default_msi_extractor()
-
     results: dict[str, set[Path]] = {"msvc": set(), "sdk": set()}
+    with _prepare_working_directory(Path(TEMP_DIR)) as workdir:
+        # Extract files to the temporary directory
+        # 1) Link or copy all cached files into workdir
+        for orig_name, cached_path in files_map.items():
+            safe_name = _safe_artifact_name(orig_name)
+            dst = workdir / safe_name
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(cached_path.read_bytes())
 
-    try:
-        with _prepare_working_directory(Path(TEMP_DIR)) as workdir:
-            # Extract files to the temporary directory
-            # 1) Link or copy all cached files into workdir
-            for orig_name, cached_path in files_map.items():
-                safe_name = _safe_artifact_name(orig_name)
-                dst = workdir / safe_name
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                dst.write_bytes(cached_path.read_bytes())
-
-            # 2) Extract MSVC (.zip/.vsix) packages
-            if extract_msvc:
-                logger.info("Starting MSVC (ZIP/VSIX) extraction")
-                for ext in ["*.zip", "*.vsix"]:
-                    for zf in sorted(workdir.glob(ext)):
-                        rel_name = zf.name
-                        out_files = _extract_zip_file(zf, temp_output_dir)
-                        if lockfile is not None:
-                            for out_file in out_files:
-                                rel_path = out_file.relative_to(temp_output_dir)
-                                lockfile.add_file_extraction(rel_name, rel_path)
-                        results["msvc"].update(out_files)
-
-            # 3) Extract SDK (.msi) packages
-            if extract_sdk:
-                logger.info("Starting SDK (MSI) extraction")
-                msi_list = list(workdir.glob("*.msi"))
-
-                # (Optional) gather CAB filenames
-                cab_names = {
-                    cab for msi in msi_list for cab in _get_msi_cab_files(msi.read_bytes())
-                }
-                logger.debug(f"Found CABs in MSIs: {cab_names}")
-
-                # Perform the admin‐install
-                for msi in msi_list:
-                    output_msi = temp_output_dir / msi.name
-                    msi_name = msi.name
-
-                    new_files = msi_extractor.extract(msi, temp_output_dir)
-                    results["sdk"].add(output_msi)
-
+        # 2) Extract MSVC (.zip/.vsix) packages
+        if extract_msvc:
+            logger.info("Starting MSVC (ZIP/VSIX) extraction")
+            for ext in ["*.zip", "*.vsix"]:
+                for zf in sorted(workdir.glob(ext)):
+                    rel_name = zf.name
+                    out_files = _extract_zip_file(zf, stage)
                     if lockfile is not None:
-                        for ef in sorted(new_files):
-                            if ef.is_file():
-                                rel_path = ef.relative_to(temp_output_dir)
-                                lockfile.add_file_extraction(msi_name, rel_path)
+                        for out_file in out_files:
+                            rel_path = out_file.relative_to(stage)
+                            lockfile.add_file_extraction(rel_name, rel_path)
+                    results["msvc"].update(out_files)
 
-                    # Unlink the MSI file from the output directory after extraction
-                    if output_msi.exists():
-                        logger.info(f"Removing extracted MSI file: {output_msi}")
-                        output_msi.unlink()
+        # 3) Extract SDK (.msi) packages
+        if extract_sdk:
+            logger.info("Starting SDK (MSI) extraction")
+            msi_list = list(workdir.glob("*.msi"))
 
-        # If the output directory already exists, remove it
-        if output_dir.exists():
-            _validate_replaceable_output_dir(output_dir)
-            logger.info(f"Removing existing output directory: {output_dir}")
-            shutil.rmtree(output_dir)
+            # (Optional) gather CAB filenames
+            cab_names = {cab for msi in msi_list for cab in _get_msi_cab_files(msi.read_bytes())}
+            logger.debug(f"Found CABs in MSIs: {cab_names}")
 
-        # Rename the temporary directory to the final output directory
-        logger.info(f"Renaming temporary directory to final output directory: {output_dir}")
-        temp_output_dir.rename(output_dir)
+            # Perform the admin‐install
+            for msi in msi_list:
+                output_msi = stage / msi.name
+                msi_name = msi.name
 
-    except Exception as e:
-        # Clean up the temporary directory on failure
-        logger.error(f"Extraction failed: {e}")
-        if temp_output_dir.exists():
-            logger.info(f"Cleaning up temporary directory: {temp_output_dir}")
-            shutil.rmtree(temp_output_dir)
-        raise
+                new_files = msi_extractor.extract(msi, stage)
+                results["sdk"].update(new_files)
 
+                if lockfile is not None:
+                    for ef in sorted(new_files):
+                        if ef.is_file():
+                            rel_path = ef.relative_to(stage)
+                            lockfile.add_file_extraction(msi_name, rel_path)
+
+                # Unlink the MSI file from the output directory after extraction
+                if output_msi.exists():
+                    logger.info(f"Removing extracted MSI file: {output_msi}")
+                    output_msi.unlink()
     return results

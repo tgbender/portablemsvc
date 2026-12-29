@@ -13,7 +13,7 @@ def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
       3) os.replace() it over the real file
     """
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=path.name, dir=str(path.parent))
+    fd, tmp = tempfile.mkstemp(prefix=".", dir=str(path.parent))
     tmp_path = Path(tmp)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
