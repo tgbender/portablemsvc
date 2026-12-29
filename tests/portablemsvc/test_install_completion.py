@@ -1,13 +1,17 @@
+import copy
 import hashlib
 import json
+import threading
 import zipfile
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 
 import pytest
+from filelock import FileLock
 from typer.testing import CliRunner
 
 from portablemsvc import cli, controller
-from portablemsvc.install_status import InstallationDatabaseError
+from portablemsvc.install_status import InstallationDatabaseError, find_matching_install
 from portablemsvc.lockfile import Lockfile
 
 
@@ -352,3 +356,147 @@ def test_single_short_stage_preserves_supported_paths(
     assert not seen[0].exists()
     assert (path / "activate.cmd").is_file()
     assert Path(json.loads((path / "env.json").read_bytes())["CC"]).is_relative_to(path)
+
+
+@pytest.mark.parametrize("difference", ["servicing", "targets"])
+def test_overlapping_default_installs_preserve_both_configurations(
+    installation, monkeypatch, difference
+):
+    source, _, db = installation
+    monkeypatch.setattr(controller, "DATA_DIR", source.parent / "data")
+    first_lock = Lockfile.load(source)
+    second_lock = copy.deepcopy(first_lock)
+    filename = first_lock.data["files"][0]["filename"]
+    first_archive = source.parent / filename
+    second_archive = source.parent / "second.vsix"
+    with (
+        zipfile.ZipFile(first_archive) as original,
+        zipfile.ZipFile(second_archive, "w") as variant,
+    ):
+        for name in original.namelist():
+            content = original.read(name)
+            if difference == "servicing" and name.endswith("/cl.exe"):
+                content = b"serviced compiler"
+            variant.writestr(name, content)
+        if difference == "targets":
+            second_lock.data["targets"].append("x86")
+            for name in original.namelist():
+                if "/x64/" in name:
+                    variant.writestr(name.replace("/x64/", "/x86/"), original.read(name))
+    second_hash = hashlib.sha256(second_archive.read_bytes()).hexdigest()
+    second_lock.data["files"][0]["sha256"] = second_hash
+    second_source = source.parent / "second.lock"
+    second_lock.write(second_source)
+
+    def download(files, **kwargs):
+        archive = second_archive if files[filename]["hash"] == second_hash else first_archive
+        return {filename: archive}
+
+    monkeypatch.setattr(controller, "download_files", download)
+    first_staged = threading.Event()
+    second_lock_attempt = threading.Event()
+    task = threading.local()
+    write_activation = controller._write_activation_scripts
+    acquire = FileLock.acquire
+
+    def pause_first_install(*args, **kwargs):
+        if not task.second:
+            first_staged.set()
+            assert second_lock_attempt.wait(10), "Second installation never attempted its lock"
+        return write_activation(*args, **kwargs)
+
+    def observe_lock(self, *args, **kwargs):
+        if getattr(task, "second", False) and str(self.lock_file).endswith(
+            (".selection.lock", ".install.lock")
+        ):
+            second_lock_attempt.set()
+        return acquire(self, *args, **kwargs)
+
+    monkeypatch.setattr(controller, "_write_activation_scripts", pause_first_install)
+    monkeypatch.setattr(FileLock, "acquire", observe_lock)
+
+    def install(second):
+        task.second = second
+        return controller.install_from_lockfile(
+            lockfile_path=second_source if second else source, accept_license=True
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(install, False)
+        assert first_staged.wait(10), "First installation never reached staging"
+        second = executor.submit(install, True)
+        first_result = first.result(timeout=20)
+        second_result = second.result(timeout=20)
+
+    first_output = Path(first_result["path"])
+    second_output = Path(second_result["path"])
+    assert first_output != second_output
+    assert first_output.name == "msvc-14.44.17.14_sdk-26100"
+    assert (first_output / "VC/Tools/MSVC/14.44.35207/bin/Hostx64/x64/cl.exe").read_bytes() == (
+        b"fixture"
+    )
+    assert (
+        json.loads((first_output / "portablemsvc.lock").read_bytes())["files"]
+        == (first_lock.data["files"])
+    )
+    assert (
+        json.loads((second_output / "portablemsvc.lock").read_bytes())["targets"]
+        == (second_lock.data["targets"])
+    )
+    records = json.loads(db.read_bytes())
+    assert {record["path"] for record in records.values()} == {
+        str(first_output),
+        str(second_output),
+    }
+
+
+@pytest.mark.parametrize("rollback", [True, False])
+def test_reader_waits_until_replacement_finishes(installation, monkeypatch, rollback):
+    source, output, _ = installation
+    controller.install_from_lockfile(lockfile_path=source, output_dir=output, accept_license=True)
+    pin = Lockfile.load(source)
+    archive = source.parent / "fixture.vsix"
+    with zipfile.ZipFile(archive, "a") as payload:
+        payload.writestr("Contents/servicing.txt", b"updated")
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    pin.data["files"][0]["sha256"] = digest
+    pin.write(source)
+    published = threading.Event()
+    finish = threading.Event()
+    reading = threading.Event()
+    record = controller._record_completed_install
+
+    def pause(*args):
+        published.set()
+        assert finish.wait(10)
+        if rollback:
+            raise OSError("simulated database failure")
+        record(*args)
+
+    def lookup():
+        reading.set()
+        return find_matching_install({archive.name: digest}, "x64", ["x64"], output_dir=output)
+
+    monkeypatch.setattr(controller, "_record_completed_install", pause)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        writer = pool.submit(
+            controller.install_from_lockfile,
+            lockfile_path=source,
+            output_dir=output,
+            accept_license=True,
+        )
+        try:
+            assert published.wait(10)
+            reader = pool.submit(lookup)
+            assert reading.wait(5)
+            assert not wait([reader], timeout=0.25).done
+        finally:
+            finish.set()
+        if rollback:
+            with pytest.raises(OSError, match="simulated database"):
+                writer.result(timeout=10)
+            assert reader.result(timeout=10) is None
+        else:
+            result = writer.result(timeout=10)
+            match = reader.result(timeout=10)
+            assert match and match[0] == result["install_id"]

@@ -2,8 +2,11 @@ import datetime
 import hashlib
 import json
 import logging
+import os
 import shutil
 import uuid
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -272,6 +275,29 @@ def validate_install_layout(
         raise ValueError(f"Incomplete compiler/SDK layout: {', '.join(missing)}")
 
 
+def destination_lock(root: Path) -> FileLock:
+    """Use a stable sibling lock across renames without extending the kit name."""
+    root = root.resolve()
+    key = hashlib.sha256(os.fsencode(os.path.normcase(root.name))).hexdigest()[:16]
+    return FileLock(str(root.with_name(f".{key}.install.lock")), timeout=LOCK_TIMEOUT)
+
+
+@contextmanager
+def locked_record(
+    install_id: str, root: Path, db_path: Path | None = None
+) -> Generator[dict[str, Any] | None, None, None]:
+    """Acquire the destination before rereading the database, as writers do."""
+    if not root.parent.is_dir():
+        yield None
+        return
+    with destination_lock(root):
+        current = get_installed_versions(db_path).get(install_id)
+        if current is None or Path(current["path"]).resolve() != root.resolve():
+            yield None
+        else:
+            yield current
+
+
 def find_matching_install(
     files: dict[str, str],
     host: str,
@@ -290,47 +316,52 @@ def find_matching_install(
         return None
     targets = list(dict.fromkeys(targets))
     wanted = {name.lower(): sha.lower() for name, sha in files.items()}
-    for install_id, record in get_installed_versions(db_path).items():
-        root = Path(record["path"])
+    for install_id, candidate in get_installed_versions(db_path).items():
+        root = Path(candidate["path"])
         if output_dir is not None and root.resolve() != output_dir.resolve():
             continue
-        if record.get("host") != host or list(dict.fromkeys(record["targets"])) != targets:
-            continue
-        try:
-            lock = Lockfile.load(root / "portablemsvc.lock").to_dict()
-            env = json.loads((root / "env.json").read_text(encoding="utf-8"))
-            if lock["host"] != host or lock["targets"] != targets:
+        with locked_record(install_id, root, db_path) as record:
+            if record is None:
                 continue
-            if any(not (root / f"activate.{ext}").is_file() for ext in ("cmd", "ps1", "xsh")):
+            if record.get("host") != host or list(dict.fromkeys(record["targets"])) != targets:
                 continue
-            if lock.get("install_id", install_id) != install_id:
-                continue
-            recorded = {f["filename"].lower(): f["sha256"].lower() for f in lock["files"]}
-            if cab_hashes is None:
-                if recorded != wanted:
+            try:
+                lock = Lockfile.load(root / "portablemsvc.lock").to_dict()
+                env = json.loads((root / "env.json").read_text(encoding="utf-8"))
+                if lock["host"] != host or lock["targets"] != targets:
                     continue
-            else:
-                primary = {name: sha for name, sha in recorded.items() if not name.endswith(".cab")}
-                if primary != wanted:
+                if any(not (root / f"activate.{ext}").is_file() for ext in ("cmd", "ps1", "xsh")):
                     continue
-                if any(
-                    cab_hashes.get(name, "").lower() != sha
-                    for name, sha in recorded.items()
-                    if name.endswith(".cab")
-                ):
+                if lock.get("install_id", install_id) != install_id:
                     continue
-            version = record["msvc_vctools_version"]
-            expected_cc = (
-                root / "VC/Tools/MSVC" / version / f"bin/Host{host}" / targets[0] / "cl.exe"
-            )
-            if Path(env["CC"]) != expected_cc:
+                recorded = {f["filename"].lower(): f["sha256"].lower() for f in lock["files"]}
+                if cab_hashes is None:
+                    if recorded != wanted:
+                        continue
+                else:
+                    primary = {
+                        name: sha for name, sha in recorded.items() if not name.endswith(".cab")
+                    }
+                    if primary != wanted:
+                        continue
+                    if any(
+                        cab_hashes.get(name, "").lower() != sha
+                        for name, sha in recorded.items()
+                        if name.endswith(".cab")
+                    ):
+                        continue
+                version = record["msvc_vctools_version"]
+                expected_cc = (
+                    root / "VC/Tools/MSVC" / version / f"bin/Host{host}" / targets[0] / "cl.exe"
+                )
+                if Path(env["CC"]) != expected_cc:
+                    continue
+                validate_install_layout(root, version, record["sdk_version"], host, targets)
+                validate_telemetry_removed(root, version, host, targets)
+                return install_id, record
+            except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
+                logger.warning("Skipping unusable installation %s: %s", root, error)
                 continue
-            validate_install_layout(root, version, record["sdk_version"], host, targets)
-            validate_telemetry_removed(root, version, host, targets)
-            return install_id, record
-        except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
-            logger.warning("Skipping unusable installation %s: %s", root, error)
-            continue
     return None
 
 

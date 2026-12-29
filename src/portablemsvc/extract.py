@@ -16,7 +16,7 @@ from plumbum import local
 from plumbum.commands import ProcessExecutionError
 
 from .config import CACHE_DIR, CONFIG_DIR, DATA_DIR, TEMP_DIR
-from .install_status import get_installed_versions
+from .install_status import destination_lock, get_installed_versions
 from .lockfile import Lockfile
 from .parse_msi import extract_cab_names as _get_msi_cab_files
 
@@ -332,12 +332,14 @@ def staged_install(output_dir: Path) -> Generator[Path, None, None]:
     output_dir = output_dir.resolve()
     _validate_replaceable_output_dir(output_dir)
     output_dir.parent.mkdir(parents=True, exist_ok=True)
-    stage = Path(tempfile.mkdtemp(prefix=".", dir=output_dir.parent))
-    try:
-        yield stage
-    finally:
-        if stage.exists():
-            shutil.rmtree(stage)
+    with destination_lock(output_dir):
+        _validate_replaceable_output_dir(output_dir)
+        stage = Path(tempfile.mkdtemp(prefix=".", dir=output_dir.parent))
+        try:
+            yield stage
+        finally:
+            if stage.exists():
+                shutil.rmtree(stage)
 
 
 @contextmanager

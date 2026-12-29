@@ -54,6 +54,23 @@ def _default_output_dir(lockfile: Lockfile, package_version: str, sdk_build: str
     return root.with_name(f"{root.name}_{data['host']}_{'-'.join(data['targets'])}_{key[:12]}")
 
 
+@contextmanager
+def _installation_output_dir(
+    output_dir: Path | None, lockfile: Lockfile
+) -> Generator[Path, None, None]:
+    """Hold default-name selection until publication makes its owner visible."""
+    if output_dir is not None:
+        yield output_dir.resolve()
+        return
+    resolved = lockfile.to_dict()["resolved"]
+    package_version = resolved["msvc"]["package_version"]
+    sdk_build = resolved["sdk"]["build_number"]
+    selection_lock = Path(DATA_DIR) / f".msvc-{package_version}_sdk-{sdk_build}.selection.lock"
+    selection_lock.parent.mkdir(parents=True, exist_ok=True)
+    with FileLock(selection_lock, timeout=60):
+        yield _default_output_dir(lockfile, package_version, sdk_build).resolve()
+
+
 def _record_completed_install(root: Path, result: dict[str, Any], host: str, targets: list[str]):
     save_installed_version(
         output_dir=root,
@@ -324,12 +341,10 @@ def _complete_install(
     record_extraction: bool = False,
 ) -> dict[str, Any]:
     resolved = lockfile.to_dict()["resolved"]
-    if output_dir is None:
-        output_dir = _default_output_dir(
-            lockfile, resolved["msvc"]["package_version"], resolved["sdk"]["build_number"]
-        )
-    output_dir = output_dir.resolve()
-    with staged_install(output_dir) as stage:
+    with (
+        _installation_output_dir(output_dir, lockfile) as output_dir,
+        staged_install(output_dir) as stage,
+    ):
         extracted = extract_into_stage(
             files_map,
             stage,

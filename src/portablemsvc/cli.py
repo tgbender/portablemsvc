@@ -7,7 +7,7 @@ import typer
 
 from .config import ALL_HOSTS, ALL_TARGETS, DEFAULT_HOST, DEFAULT_TARGET
 from .controller import get_available_versions, install_msvc
-from .install_status import find_matching_install, get_installed_versions
+from .install_status import find_matching_install, get_installed_versions, locked_record
 from .lockfile import Lockfile
 from .manifest import get_license_url, get_vs_manifest
 from .parse_manifest import parse_vs_manifest
@@ -323,6 +323,29 @@ def _lookup_lockfile(path: str) -> tuple[str, dict]:
     raise typer.Exit(1)
 
 
+def _resolve_install(install_id: str | None, lockfile: str | None) -> tuple[str, dict]:
+    if lockfile:
+        return _lookup_lockfile(lockfile)
+    installs = get_installed_versions()
+    if not installs:
+        typer.echo("Error: No installations found", err=True)
+        raise typer.Exit(1)
+    if not install_id:
+
+        def version_key(iid: str) -> tuple[int, ...]:
+            version = installs[iid].get("msvc_toolset_version", "")
+            return tuple(int(p) for p in version.split(".") if p.isdigit())
+
+        install_id = max(installs, key=version_key)
+    if install_id in installs:
+        root = Path(installs[install_id]["path"])
+        with locked_record(install_id, root) as record:
+            if record and root.is_dir():
+                return install_id, record
+    typer.echo(f"Error: No installation with ID '{install_id}'", err=True)
+    raise typer.Exit(1)
+
+
 @app.command("get-path")
 def get_path(
     install_id: str | None = typer.Option(None, "--id", help="Installation ID (omit for latest)"),
@@ -336,41 +359,8 @@ def get_path(
     # Suppress filelock logging to keep stdout clean
     logging.getLogger("filelock").setLevel(logging.WARNING)
 
-    if lockfile:
-        _, matched = _lookup_lockfile(lockfile)
-        typer.echo(matched["path"])
-        return
-
-    # Otherwise look up by ID or latest
-    installs = get_installed_versions()
-    if not installs:
-        typer.echo("Error: No installations found", err=True)
-        raise typer.Exit(1)
-
-    selected_id: str
-    if install_id:
-        selected_id = install_id
-    else:
-        # Pick the installation with the highest MSVC version (newest)
-        def version_key(item: tuple[str, dict]) -> tuple[int, ...]:
-            _, install_rec = item
-            ver = install_rec.get("msvc_toolset_version", "")
-            return tuple(int(p) for p in ver.split(".") if p.isdigit())
-
-        selected_id, _ = max(installs.items(), key=version_key)
-
-    rec: dict | None = installs.get(selected_id)
-    if not rec:
-        typer.echo(f"Error: No installation with ID '{selected_id}'", err=True)
-        raise typer.Exit(1)
-
-    install_root = rec.get("path")
-    if not install_root:
-        typer.echo(f"Error: No install path recorded for ID '{selected_id}'", err=True)
-        raise typer.Exit(1)
-
-    # Output just the path for scripting
-    typer.echo(install_root)
+    _, rec = _resolve_install(install_id, lockfile)
+    typer.echo(rec["path"])
 
 
 @app.command("get-activate")
@@ -386,32 +376,6 @@ def get_activate(
 
     # Suppress filelock logging to keep stdout clean
     logging.getLogger("filelock").setLevel(logging.WARNING)
-
-    def _resolve_install() -> tuple[str, dict]:
-        """Resolve to (install_id, install_rec) tuple."""
-        if lockfile:
-            return _lookup_lockfile(lockfile)
-
-        installs = get_installed_versions()
-        if not installs:
-            typer.echo("Error: No installations found", err=True)
-            raise typer.Exit(1)
-
-        if install_id:
-            candidate = installs.get(install_id)
-            if candidate is None:
-                typer.echo(f"Error: No installation with ID '{install_id}'", err=True)
-                raise typer.Exit(1)
-            return install_id, candidate
-
-        # Pick the installation with the highest MSVC version (newest)
-        def version_key(item: tuple[str, dict]) -> tuple[int, ...]:
-            _, r = item
-            ver = r.get("msvc_toolset_version", "")
-            return tuple(int(p) for p in ver.split(".") if p.isdigit())
-
-        sid, srec = max(installs.items(), key=version_key)
-        return sid, srec
 
     def _detect_shell() -> str:
         """Auto-detect the current shell."""
@@ -445,7 +409,7 @@ def get_activate(
             return f'"{install_root}\\activate.cmd"'
 
     # Resolve install
-    _, rec = _resolve_install()
+    _, rec = _resolve_install(install_id, lockfile)
     install_root = rec.get("path")
     if not install_root:
         typer.echo("Error: No install path recorded", err=True)
