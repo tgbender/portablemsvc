@@ -6,6 +6,7 @@ import pytest
 
 from portablemsvc.install_status import (
     InstallationDatabaseError,
+    find_matching_install,
     get_installed_versions,
     remove_installation,
     save_installed_version,
@@ -28,11 +29,14 @@ def unusable_db(request, tmp_path):
     return db
 
 
-@pytest.mark.parametrize("operation", ["read", "save", "remove"])
+@pytest.mark.parametrize("operation", ["read", "match", "save", "remove"])
 def test_unusable_database_names_the_file_and_is_left_unchanged(unusable_db, tmp_path, operation):
     before = unusable_db.read_bytes()
     actions = {
         "read": lambda: get_installed_versions(unusable_db),
+        "match": lambda: find_matching_install(
+            {"a.msi": "0" * 64}, "x64", ["x64"], db_path=unusable_db
+        ),
         "save": lambda: save_installed_version(
             output_dir=tmp_path / "toolchain",
             msvc_toolset_version="14.44",

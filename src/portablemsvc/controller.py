@@ -1,5 +1,6 @@
+import json
 import logging
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from .config import CACHE_DIR, DATA_DIR, DEFAULT_HOST, DEFAULT_TARGET
@@ -13,8 +14,9 @@ from .extract import (
 )
 from .install import _generate_env_spec, _write_activation_scripts, install_msvc_components
 from .install_status import (
+    find_matching_install,
     get_installed_versions,
-    is_version_installed,
+    installation_key,
 )
 from .lockfile import Lockfile
 from .manifest import get_vs_manifest
@@ -24,6 +26,22 @@ from .parse_msi import parse_msi_for_cabs
 logger = logging.getLogger(__name__)
 
 __all__ = ["get_available_versions", "install_msvc", "install_from_lockfile"]
+
+
+def _default_output_dir(lockfile: Lockfile, package_version: str, sdk_build: str) -> Path:
+    """Preserve legacy names unless another artifact/architecture set owns them."""
+    root = Path(DATA_DIR) / f"msvc-{package_version}_sdk-{sdk_build}"
+    if not root.exists() or (root.is_dir() and not any(root.iterdir())):
+        return root
+    data = lockfile.to_dict()
+    key = installation_key(data)
+    try:
+        existing = json.loads((root / "portablemsvc.lock").read_text(encoding="utf-8"))
+        if installation_key(existing) == key:
+            return root
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return root.with_name(f"{root.name}_{data['host']}_{'-'.join(data['targets'])}_{key[:12]}")
 
 
 def get_available_versions(*, channel: str = "release", cache: bool = True) -> dict[str, list[str]]:
@@ -67,11 +85,12 @@ def install_msvc(
       6) post-extract setup (CRT, msdia, cleanup, batch files)
       7) record in installed.json
     """
+    targets = list(dict.fromkeys(targets or [DEFAULT_TARGET]))
     # Initialize lockfile
     lockfile = Lockfile(
         channel=channel,
         host=host,
-        targets=targets if targets else [DEFAULT_TARGET],
+        targets=targets,
         msvc_version=msvc_version,
         sdk_version=sdk_version,
     )
@@ -82,9 +101,6 @@ def install_msvc(
     get_installed_versions()  # Reject a corrupt index before downloads.
     if output_dir is not None:
         _validate_replaceable_output_dir(output_dir)
-
-    if targets is None:
-        targets = [DEFAULT_TARGET]
 
     # 1) fetch & parse manifest so we know the actual full versions
     vs_manifest, source_info = get_vs_manifest(channel=channel, cache=cache)
@@ -119,14 +135,25 @@ def install_msvc(
 
     # 2) skip if that exact full MSVC+SDK is already installed
     if not force:
-        existing_id = is_version_installed(
-            parsed["selected_msvc"]["toolset_version"],
-            parsed["selected_sdk"]["build_number"],
+        requested_files = {
+            name: payload["sha256"]
+            for key in ("msvc_payloads", "sdk_payloads")
+            for name, payload in parsed[key].items()
+        }
+        cab_hashes = {
+            PureWindowsPath(p["fileName"]).name.lower(): p["sha256"]
+            for p in parsed["selected_sdk"]["package_info"]["payloads"]
+            if p["fileName"].lower().endswith(".cab")
+        }
+        match = find_matching_install(
+            requested_files,
             host,
             targets,
+            cab_hashes=cab_hashes,
+            output_dir=output_dir,
         )
-        if existing_id:
-            inst = get_installed_versions()[existing_id]
+        if match:
+            existing_id, inst = match
             logger.info(f"Already installed: {existing_id} → {inst['path']}")
             return {
                 "already_installed": True,
@@ -154,7 +181,7 @@ def install_msvc(
     sdk_build = parsed["selected_sdk"]["build_number"]
     sdk_ver = parsed["selected_sdk"]["version"]
     if output_dir is None:
-        output_dir = Path(DATA_DIR) / f"msvc-{msvc_package}_sdk-{sdk_build}"
+        output_dir = _default_output_dir(lockfile, msvc_package, sdk_build)
     output_dir.mkdir(parents=True, exist_ok=True)
 
     logger.info(f"Extracting all packages to: {output_dir}")
@@ -241,14 +268,15 @@ def install_from_lockfile(
     host = lock_data.get("host", "x64")
     targets = lock_data.get("targets", [host])
 
-    # Determine output directory
-    if output_dir is None:
-        output_dir = Path(DATA_DIR) / f"msvc-{msvc_package_ver}_sdk-{sdk_build_num}"
-
     # Check if already installed (same as normal flow)
-    existing_id = is_version_installed(msvc_toolset_ver, sdk_build_num, host, targets)
-    if existing_id:
-        inst = get_installed_versions()[existing_id]
+    match = find_matching_install(
+        {f["filename"]: f["sha256"] for f in lock_data["files"]},
+        host,
+        targets,
+        output_dir=output_dir,
+    )
+    if match:
+        existing_id, inst = match
         logger.info(f"Already installed: {existing_id} -> {inst['path']}")
         return {
             "already_installed": True,
@@ -256,8 +284,8 @@ def install_from_lockfile(
             **inst,
         }
 
-    output_dir.mkdir(parents=True, exist_ok=True)
-    logger.info(f"Installing to: {output_dir}")
+    if output_dir is None:
+        output_dir = _default_output_dir(lockfile, msvc_package_ver, sdk_build_num)
 
     # Build download list from lockfile entries
     files_to_download = {}

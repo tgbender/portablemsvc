@@ -1,10 +1,12 @@
 import hashlib
 import json
 import zipfile
+from pathlib import Path
 
 import pytest
+from typer.testing import CliRunner
 
-from portablemsvc import controller
+from portablemsvc import cli, controller
 from portablemsvc.install_status import InstallationDatabaseError
 from portablemsvc.lockfile import Lockfile
 
@@ -106,3 +108,33 @@ def test_corrupt_database_fails_before_any_download(installation, monkeypatch, e
             controller.install_msvc(output_dir=output, accept_license=True, force=True)
     assert db.read_text() == "interrupted or corrupted index"
     assert not output.exists()
+
+
+@pytest.mark.parametrize("first", ["x64", "x86"])
+def test_order_selects_the_requested_primary_compiler(installation, first):
+    source, output, _ = installation
+    archive = source.parent / "fixture.vsix"
+    with zipfile.ZipFile(archive, "a") as payload:
+        for name in payload.namelist():
+            if "/x64/" in name:
+                payload.writestr(name.replace("/x64/", "/x86/"), payload.read(name))
+    pin = Lockfile.load(source)
+    pin.data["files"][0]["sha256"] = hashlib.sha256(archive.read_bytes()).hexdigest()
+    pin.data["targets"] = [first, "x86" if first == "x64" else "x64"]
+    pin.write(source)
+    controller.install_from_lockfile(lockfile_path=source, output_dir=output, accept_license=True)
+    pin.data["targets"].reverse()
+    reversed_pin = source.parent / "x86-first.lock"
+    pin.write(reversed_pin)
+    second = source.parent / "x86-first"
+    controller.install_from_lockfile(
+        lockfile_path=reversed_pin, output_dir=second, accept_license=True
+    )
+    result = controller.install_from_lockfile(lockfile_path=reversed_pin, accept_license=True)
+    assert result["already_installed"] and result["path"] == str(second)
+    result = CliRunner().invoke(cli.app, ["get-path", "--lockfile", str(reversed_pin)])
+    assert result.exit_code == 0, result.output
+    spec = json.loads((Path(result.output.strip()) / "env.json").read_bytes())
+    assert Path(spec["CC"]).parent.name == pin.data["targets"][0]
+    activation = CliRunner().invoke(cli.app, ["get-activate", "--lockfile", str(reversed_pin)])
+    assert activation.exit_code == 0 and str(second) in activation.output

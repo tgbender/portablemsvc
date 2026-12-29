@@ -1,16 +1,17 @@
 import datetime
+import hashlib
 import json
 import logging
-import os
 import shutil
-import tempfile
 import uuid
 from pathlib import Path
 from typing import Any
 
 from filelock import FileLock
 
+from ._json import _atomic_write_json
 from .config import ALL_HOSTS, ALL_TARGETS, CONFIG_DIR
+from .lockfile import Lockfile
 
 logger = logging.getLogger(__name__)
 
@@ -54,25 +55,14 @@ def _read_database(db_path: Path) -> dict[str, dict[str, Any]]:
     return installations
 
 
-def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
-    """
-    Atomically write `data` as JSON to `path`:
-      1) dump into a temp file alongside `path`
-      2) fsync and close it
-      3) os.replace() it over the real file
-    """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=path.name, dir=str(path.parent))
-    tmp_path = Path(tmp)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(str(tmp_path), str(path))
-    finally:
-        if tmp_path.exists():
-            tmp_path.unlink()
+def installation_key(lock_data: dict[str, Any]) -> str:
+    """Identify selected artifacts and architectures without local metadata."""
+    identity = {
+        "host": lock_data["host"],
+        "targets": list(dict.fromkeys(lock_data["targets"])),
+        "files": {f["filename"].lower(): f["sha256"].lower() for f in lock_data["files"]},
+    }
+    return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
 
 
 def _cleanup_stale_lock(lock_file: Path) -> None:
@@ -244,6 +234,65 @@ def is_version_installed(
         # All checks passed
         return install_id
 
+    return None
+
+
+def find_matching_install(
+    files: dict[str, str],
+    host: str,
+    targets: list[str],
+    *,
+    cab_hashes: dict[str, str] | None = None,
+    output_dir: Path | None = None,
+    db_path: Path | None = None,
+) -> tuple[str, dict[str, Any]] | None:
+    """Reuse a completed installation only when its recorded payloads match.
+
+    Normal resolution supplies MSIs/VSIXs plus the catalog's CAB hashes. Lockfile
+    replay supplies the complete file set. Existing v1 locks need no migration.
+    """
+    if not files:
+        return None
+    targets = list(dict.fromkeys(targets))
+    wanted = {name.lower(): sha.lower() for name, sha in files.items()}
+    for install_id, record in get_installed_versions(db_path).items():
+        root = Path(record["path"])
+        if output_dir is not None and root.resolve() != output_dir.resolve():
+            continue
+        if record.get("host") != host or list(dict.fromkeys(record["targets"])) != targets:
+            continue
+        try:
+            lock = Lockfile.load(root / "portablemsvc.lock").to_dict()
+            env = json.loads((root / "env.json").read_text(encoding="utf-8"))
+            if lock["host"] != host or lock["targets"] != targets:
+                continue
+            if not (root / "activate.cmd").is_file() or not Path(env["CC"]).is_file():
+                continue
+            recorded = {f["filename"].lower(): f["sha256"].lower() for f in lock["files"]}
+            if cab_hashes is None:
+                if recorded != wanted:
+                    continue
+            else:
+                primary = {name: sha for name, sha in recorded.items() if not name.endswith(".cab")}
+                if primary != wanted:
+                    continue
+                if any(
+                    cab_hashes.get(name, "").lower() != sha
+                    for name, sha in recorded.items()
+                    if name.endswith(".cab")
+                ):
+                    continue
+            compiler_root = Path(env["CC"]).parent.parent
+            if any(
+                (compiler_root / target / name).exists()
+                for target in targets
+                for name in ("vctip.exe", "Microsoft.VisualStudio.Telemetry.dll")
+            ):
+                continue
+            return install_id, record
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            logger.warning("Skipping unusable installation %s: %s", root, error)
+            continue
     return None
 
 

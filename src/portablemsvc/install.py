@@ -5,7 +5,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
 from .install_status import (
-    is_version_installed,
     save_installed_version,
 )
 
@@ -323,19 +322,6 @@ def install_msvc_components(
         f"Installing MSVC toolset={actual_toolset} package={actual_package} "
         f"vctools={actual_vctools} SDK build={actual_build_num} host={host} targets={targets}"
     )
-
-    # Check if this version is already installed
-    existing_id = is_version_installed(actual_toolset, actual_build_num, host, targets)
-    if existing_id:
-        logger.info(f"Version already installed (ID: {existing_id})")
-        return {
-            "msvc_toolset_version": actual_toolset,
-            "msvc_package_version": actual_package,
-            "msvc_vctools_version": actual_vctools,
-            "sdk_version": actual_sdk_ver,
-            "sdk_build_number": actual_build_num,
-            "install_id": existing_id,
-        }
 
     # Perform installation steps
     _setup_debug_crt(output_dir, actual_vctools, host, targets)

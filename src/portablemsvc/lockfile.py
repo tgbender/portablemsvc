@@ -8,8 +8,8 @@ from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
+from ._json import _atomic_write_json
 from .config import ALL_HOSTS, ALL_TARGETS
-from .install_status import _atomic_write_json
 
 
 class Lockfile:
@@ -300,6 +300,7 @@ class Lockfile:
             raise ValueError("Invalid lockfile host/targets")
         if not data["targets"] or any(t not in ALL_TARGETS for t in data["targets"]):
             raise ValueError("Invalid lockfile targets")
+        data["targets"] = list(dict.fromkeys(data["targets"]))
         resolved = data.get("resolved", {})
         for component, fields in {
             "msvc": ("toolset_version", "package_version"),

@@ -118,6 +118,10 @@ replaced only when it has a matching local installation marker or is a
 registered legacy kit with local activation metadata. A committed
 `portablemsvc.lock` alone never authorizes replacement.
 
+The first requested target selects the primary compiler. Repeating a target
+preserves its first position. Installations with different target order or
+servicing payloads can coexist under separate default directories.
+
 **Environment Variable Overrides:**
 
 | Variable                     | Purpose                                                                  |
@@ -238,7 +242,7 @@ The `get-path` command outputs the installation root for use in build scripts:
 # Get path for latest install
 $MSVC_ROOT = portablemsvc get-path
 
-# Get path by lockfile (matches MSVC/SDK versions)
+# Get path by lockfile (matches host, ordered targets and artifact hashes)
 $MSVC_ROOT = portablemsvc get-path --lockfile .\portablemsvc.lock
 
 # Get path by install ID

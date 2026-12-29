@@ -7,7 +7,8 @@ import typer
 
 from .config import ALL_HOSTS, ALL_TARGETS, DEFAULT_HOST, DEFAULT_TARGET
 from .controller import get_available_versions, install_msvc
-from .install_status import get_installed_versions
+from .install_status import find_matching_install, get_installed_versions
+from .lockfile import Lockfile
 from .manifest import get_license_url, get_vs_manifest
 from .parse_manifest import parse_vs_manifest
 
@@ -306,6 +307,22 @@ def install_from_lockfile(
     typer.echo(f"Install ID: {result['install_id']}")
 
 
+def _lookup_lockfile(path: str) -> tuple[str, dict]:
+    data = Lockfile.load(Path(path)).to_dict()
+    match = find_matching_install(
+        {f["filename"]: f["sha256"] for f in data["files"]}, data["host"], data["targets"]
+    )
+    if match:
+        return match
+    resolved = data["resolved"]
+    typer.echo(
+        f"Error: No install found for lockfile (MSVC {resolved['msvc']['package_version']}, "
+        f"SDK {resolved['sdk']['build_number']})",
+        err=True,
+    )
+    raise typer.Exit(1)
+
+
 @app.command("get-path")
 def get_path(
     install_id: str | None = typer.Option(None, "--id", help="Installation ID (omit for latest)"),
@@ -316,34 +333,13 @@ def get_path(
     """Output the installation root path for use in build scripts."""
     import logging
 
-    from .install_status import get_installed_versions
-    from .lockfile import Lockfile
-
     # Suppress filelock logging to keep stdout clean
     logging.getLogger("filelock").setLevel(logging.WARNING)
 
     if lockfile:
-        # Read lockfile to find matching installed version
-        lf = Lockfile.load(Path(lockfile))
-        lf_data = lf.to_dict()
-        resolved = lf_data.get("resolved", {})
-        msvc_ver = resolved.get("msvc", {}).get("package_version")
-        sdk_ver = resolved.get("sdk", {}).get("build_number")
-
-        installs = get_installed_versions()
-        for _iid, install_rec in installs.items():
-            if (
-                install_rec.get("msvc_package_version") == msvc_ver
-                and install_rec.get("sdk_build_number") == sdk_ver
-            ):
-                typer.echo(install_rec["path"])
-                return
-
-        typer.echo(
-            f"Error: No install found for lockfile (MSVC {msvc_ver}, SDK {sdk_ver})",
-            err=True,
-        )
-        raise typer.Exit(1)
+        _, matched = _lookup_lockfile(lockfile)
+        typer.echo(matched["path"])
+        return
 
     # Otherwise look up by ID or latest
     installs = get_installed_versions()
@@ -388,34 +384,13 @@ def get_activate(
     """Output the activation command for the specified toolchain."""
     import logging
 
-    from .install_status import get_installed_versions
-    from .lockfile import Lockfile
-
     # Suppress filelock logging to keep stdout clean
     logging.getLogger("filelock").setLevel(logging.WARNING)
 
     def _resolve_install() -> tuple[str, dict]:
         """Resolve to (install_id, install_rec) tuple."""
         if lockfile:
-            lf = Lockfile.load(Path(lockfile))
-            lf_data = lf.to_dict()
-            resolved = lf_data.get("resolved", {})
-            msvc_ver = resolved.get("msvc", {}).get("package_version")
-            sdk_ver = resolved.get("sdk", {}).get("build_number")
-
-            installs = get_installed_versions()
-            for iid, rec in installs.items():
-                if (
-                    rec.get("msvc_package_version") == msvc_ver
-                    and rec.get("sdk_build_number") == sdk_ver
-                ):
-                    return iid, rec
-
-            typer.echo(
-                f"Error: No install found for lockfile (MSVC {msvc_ver}, SDK {sdk_ver})",
-                err=True,
-            )
-            raise typer.Exit(1)
+            return _lookup_lockfile(lockfile)
 
         installs = get_installed_versions()
         if not installs:
