@@ -15,6 +15,8 @@ dependencies = [
   "pefile>=2024.8.26",
   "psutil>=5.9.0",
   "python-msi>=0.0.0b3,<0.1.0",
+  "cryptography>=43.0.0,<51.0.0",
+  "asn1crypto>=1.5.1,<2.0.0",
 ]
 
 keywords = [
@@ -62,6 +64,7 @@ markers = [
   "slow_install: marks tests that download and install MSVC via CLI (very slow, ~10GB)",
   "cli: marks tests that invoke portablemsvc CLI",
   "network_heavy: marks tests that directly download MSVC packages (huge bandwidth, ~10GB)",
+  "network: needs network access for certificate revocation checks (--run-network)",
 ]
 
 [tool.ruff]

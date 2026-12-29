@@ -1,0 +1,20 @@
+{
+  "vs2022-release.chman": {
+    "source": "https://aka.ms/vs/17/release/channel",
+    "captured": "2026-10-07",
+    "size": 91781,
+    "sha256": "fca418ba94ffbcfb7a2b25f10f16f39dd09660568d21eef4bd3f274cb0b27b8c"
+  },
+  "vs2026-release.chman": {
+    "source": "https://aka.ms/vs/stable/channel",
+    "captured": "2026-10-07",
+    "size": 118478,
+    "sha256": "4b7622ddec2ef331171698019538642be0df63162f2924ccb18110ef4f75d867"
+  },
+  "vs2022-preview.chman": {
+    "source": "https://aka.ms/vs/17/pre/channel",
+    "captured": "2026-10-07",
+    "size": 100429,
+    "sha256": "ceb8011308550a0925f887200e42bdd4edb624f9eed89ce5e0228eb399c5e284"
+  }
+}

@@ -340,3 +340,6 @@ Dockerfile* eol=lf
 # *.min.js -text
 # Exclude build directory from 'git archive'
 # build/ export-ignore
+
+# Signed fixtures must retain the original bytes on every checkout.
+tests/fixtures/signatures/*.chman binary

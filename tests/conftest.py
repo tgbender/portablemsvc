@@ -20,6 +20,12 @@ def pytest_addoption(parser):
         default=False,
         help="Run slow MSVC install tests (downloads ~10GB)",
     )
+    parser.addoption(
+        "--run-network",
+        action="store_true",
+        default=False,
+        help="Run tests that need network access for certificate revocation checks",
+    )
 
 
 def pytest_collection_modifyitems(config, items):
@@ -28,6 +34,11 @@ def pytest_collection_modifyitems(config, items):
         for item in items:
             if "slow_install" in item.keywords or "network_heavy" in item.keywords:
                 item.add_marker(skip_install)
+    if not config.getoption("--run-network"):
+        skip_network = pytest.mark.skip(reason="use --run-network to run")
+        for item in items:
+            if "network" in item.keywords:
+                item.add_marker(skip_network)
 
 
 @pytest.fixture(scope="session")
