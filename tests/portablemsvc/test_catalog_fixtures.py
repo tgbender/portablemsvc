@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from portablemsvc.parse_manifest import parse_vs_manifest
 
 FIXTURES = Path(__file__).parents[1] / "fixtures"
@@ -27,3 +29,12 @@ def test_vs2026_fixture_preserves_mixed_package_names():
     assert "Microsoft.VC.14.44.17.14.Tools.HostX64.TargetX64.base" in packages
     assert "Microsoft.VC.14.51.Tools.HostX64.TargetX64.base" in packages
     assert "Microsoft.VC.14.52.Tools.HostX64.TargetX64.base" in packages
+
+
+@pytest.mark.parametrize("separator", ["/", "\\"])
+def test_sdk_path_separators_preserve_exact_payloads(separator):
+    manifest = catalog("vs2022")
+    for package in manifest["packages"]:
+        for payload in package.get("payloads", []):
+            payload["fileName"] = payload["fileName"].replace("\\", separator)
+    assert parse_vs_manifest(manifest)["sdk_payloads"] == catalog("vs2022-expected")["sdk_payloads"]

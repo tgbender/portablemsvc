@@ -257,11 +257,11 @@ def parse_vs_manifest(
         sdk_pkg_info = selected_sdk.get("package_info")
         if sdk_pkg_info and "payloads" in sdk_pkg_info:
             for pkg in sorted(sdk_packages):
-                expected_filename = f"Installers\\{pkg}"
+                expected_filename = f"Installers/{pkg}"
                 payload = _first(
                     sdk_pkg_info["payloads"],
                     lambda p, expected_filename=expected_filename: (
-                        p["fileName"] == expected_filename
+                        p["fileName"].replace("\\", "/") == expected_filename
                     ),
                 )
                 if payload:
