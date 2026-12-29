@@ -167,6 +167,40 @@ def _validate_manifest_ver(msvc_versions, msvc_ver):
         raise ValueError(f"MSVC version {msvc_ver} not found in manifest")
 
 
+def _require_target_support(
+    packages: dict[str, Any],
+    msvc: str,
+    selected_sdk: dict[str, Any],
+    host: str,
+    targets: list[str],
+) -> None:
+    """Fail before downloads when a target lacks what the install layout check requires.
+
+    Other listed packages stay optional: SDKs 19041 and 22621, for example, ship
+    no OnecoreUap headers, and installs from them work without those headers.
+    """
+    sdk_payloads = {
+        p["fileName"].replace("\\", "/") for p in selected_sdk["package_info"].get("payloads", [])
+    }
+    for target in targets:
+        missing = [
+            pid
+            for pid in (
+                f"microsoft.vc.{msvc}.tools.host{host}.target{target}.base",
+                f"microsoft.vc.{msvc}.crt.{target}.desktop.base",
+            )
+            if pid not in packages
+        ]
+        libs = f"Windows SDK Desktop Libs {target}-x86_en-us.msi"
+        if f"Installers/{libs}" not in sdk_payloads:
+            missing.append(libs)
+        if missing:
+            raise ValueError(
+                f"Target {target} is not available with MSVC {msvc} and Windows SDK "
+                f"{selected_sdk['version']}; missing: {', '.join(missing)}"
+            )
+
+
 def parse_vs_manifest(
     vs_manifest: dict[str, Any],
     *,
@@ -231,6 +265,10 @@ def parse_vs_manifest(
             raise ValueError("Could not find SDK package information")
 
         selected_sdk["package_info"] = sdk_pkg_info
+
+        _require_target_support(
+            packages, selected_msvc["package_version"], selected_sdk, host, targets
+        )
 
         # Extract payload information for MSVC packages
         msvc_payloads = {}

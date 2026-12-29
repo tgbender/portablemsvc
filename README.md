@@ -97,7 +97,7 @@ Search for available MSVC and Windows SDK versions before installing.
 
 ```bat
 portablemsvc install
-  [--host x64|x86|arm|arm64]
+  [--host x64|x86|arm64]
   [--target x64|x86|arm|arm64|all]
   [--msvc-version <major.minor>]
   [--sdk-version <build>]
@@ -106,6 +106,9 @@ portablemsvc install
   [--no-cache]
   [--output <custom_dir>]
 ```
+
+`--target all` includes ARM32. SDKs without ARM32 libraries reject that request.
+Repeat `--target` for the architectures you need, such as `--target x64 --target arm64`.
 
 By default, installs the latest x64 MSVC + SDK under:
 `%LOCALAPPDATA%\portable\msvc\msvc-<full_version>_sdk-<build>`

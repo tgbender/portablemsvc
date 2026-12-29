@@ -143,7 +143,12 @@ def install(
     no_cache: bool = typer.Option(False, "--no-cache", help="Disable downloads cache"),
     host: str = typer.Option(DEFAULT_HOST, "--host", help=f"Host arch ({','.join(ALL_HOSTS)})"),
     target: list[str] = typer.Option(
-        [], "--target", help=f"Target archs ({','.join(ALL_TARGETS)})"
+        [],
+        "--target",
+        help=(
+            f"Target architecture ({','.join(ALL_TARGETS)}). Repeat for multiple targets. "
+            "'all' requires ARM32 support from the compiler and SDK."
+        ),
     ),
     output: str | None = typer.Option(
         None, "--output", help="Custom installation output directory"
