@@ -34,7 +34,7 @@ ALL_TARGETS = ["x64", "x86", "arm", "arm64"]
 MANIFEST_URL = "https://aka.ms/vs/17/release/channel"
 MANIFEST_PREVIEW_URL = "https://aka.ms/vs/17/pre/channel"
 RELEASE_CHANNEL_MANIFEST_NAME = "Microsoft.VisualStudio.Manifests.VisualStudio"
-PREVIEW_CHANNEL_MANIFEST_NAME = "Microsoft.VisualStudio.Manifests.VisualStudio"
+PREVIEW_CHANNEL_MANIFEST_NAME = "Microsoft.VisualStudio.Manifests.VisualStudioPreview"
 
 MANIFEST_CACHE_TTL = 3600
 MANIFEST_REQUEST_TIMEOUT = 30

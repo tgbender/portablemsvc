@@ -1,6 +1,26 @@
 import pytest
 
-from portablemsvc.manifest import get_vs_manifest
+from portablemsvc.manifest import _parse_channel_manifest, get_vs_manifest
+
+
+@pytest.mark.parametrize(
+    ("channel", "entry_id"),
+    [
+        ("release", "Microsoft.VisualStudio.Manifests.VisualStudio"),
+        ("preview", "Microsoft.VisualStudio.Manifests.VisualStudioPreview"),
+    ],
+)
+def test_channel_selects_its_catalog_entry(channel, entry_id):
+    manifest = {
+        "channelItems": [
+            {
+                "id": entry_id,
+                "payloads": [{"url": "https://example.test/catalog", "sha256": "abc"}],
+            },
+            {"id": "unrelated", "payloads": [{"url": "wrong"}]},
+        ]
+    }
+    assert _parse_channel_manifest(manifest, channel) == ("https://example.test/catalog", "abc")
 
 
 def test_get_vs_manifest_basic(tmp_path):
