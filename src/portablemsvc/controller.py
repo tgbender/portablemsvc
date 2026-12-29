@@ -79,6 +79,7 @@ def install_msvc(
     # 0) license‐check: refuse to continue if no acceptance
     if not accept_license:
         raise RuntimeError("License not accepted; installation aborted.")
+    get_installed_versions()  # Reject a corrupt index before downloads.
     if output_dir is not None:
         _validate_replaceable_output_dir(output_dir)
 
@@ -224,6 +225,7 @@ def install_from_lockfile(
     """
     if not accept_license:
         raise RuntimeError("License not accepted; installation aborted.")
+    get_installed_versions()  # Reject a corrupt index before downloads.
     if output_dir is not None:
         _validate_replaceable_output_dir(output_dir)
 

@@ -5,6 +5,7 @@ import zipfile
 import pytest
 
 from portablemsvc import controller
+from portablemsvc.install_status import InstallationDatabaseError
 from portablemsvc.lockfile import Lockfile
 
 
@@ -82,4 +83,26 @@ def test_invalid_lockfile_fails_before_download_or_output_creation(
             lockfile_path=source, output_dir=output, accept_license=True
         )
     assert not db.exists()
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("entry_point", ["lockfile", "catalog-force"])
+def test_corrupt_database_fails_before_any_download(installation, monkeypatch, entry_point):
+    source, output, db = installation
+    db.parent.mkdir()
+    db.write_text("interrupted or corrupted index")
+
+    def network_must_not_start(*args, **kwargs):
+        raise AssertionError("network work started despite an unusable database")
+
+    monkeypatch.setattr(controller, "download_files", network_must_not_start)
+    monkeypatch.setattr(controller, "get_vs_manifest", network_must_not_start)
+    with pytest.raises(InstallationDatabaseError, match="installed.json"):
+        if entry_point == "lockfile":
+            controller.install_from_lockfile(
+                lockfile_path=source, output_dir=output, accept_license=True
+            )
+        else:
+            controller.install_msvc(output_dir=output, accept_license=True, force=True)
+    assert db.read_text() == "interrupted or corrupted index"
     assert not output.exists()

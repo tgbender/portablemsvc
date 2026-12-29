@@ -10,13 +10,48 @@ from typing import Any
 
 from filelock import FileLock
 
-from .config import CONFIG_DIR
+from .config import ALL_HOSTS, ALL_TARGETS, CONFIG_DIR
 
 logger = logging.getLogger(__name__)
 
 STATUS_DB_FILENAME = "installed.json"
 LOCK_TIMEOUT = 60  # seconds
 LOCK_TTL = 300  # seconds (5 minutes)
+
+
+class InstallationDatabaseError(ValueError):
+    """The installed-toolchain database exists but cannot be used."""
+
+
+def _read_database(db_path: Path) -> dict[str, dict[str, Any]]:
+    """Return the database, or raise without modifying an unusable file."""
+    if not db_path.exists():
+        return {}
+    try:
+        installations = json.loads(db_path.read_text(encoding="utf-8"))
+        if not isinstance(installations, dict):
+            raise ValueError("expected an object of installation records")
+        for iid, record in installations.items():
+            if not iid or not isinstance(record, dict):
+                raise ValueError(f"invalid installation record {iid!r}")
+            path, targets = record.get("path"), record.get("targets")
+            if (
+                not isinstance(path, str)
+                or not Path(path).is_absolute()
+                or "\x00" in path
+                or record.get("host") not in ALL_HOSTS
+                or not isinstance(targets, list)
+                or not targets
+                or any(t not in ALL_TARGETS for t in targets)
+                or not isinstance(record.get("msvc_toolset_version", ""), str)
+            ):
+                raise ValueError(f"invalid metadata for installation {iid!r}")
+    except (OSError, ValueError) as e:
+        raise InstallationDatabaseError(
+            f"Installation database {db_path} is unreadable or corrupt ({e}). "
+            "It was left unchanged; repair it or move it aside to continue."
+        ) from e
+    return installations
 
 
 def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
@@ -62,6 +97,9 @@ def get_installed_versions(db_path: Path | None = None) -> dict[str, dict[str, A
 
     Returns:
         Dict with keys as installation IDs and values as installation details
+
+    Raises:
+        InstallationDatabaseError: if the database exists but cannot be used.
     """
     if db_path is None:
         db_path = Path(CONFIG_DIR) / STATUS_DB_FILENAME
@@ -77,10 +115,7 @@ def get_installed_versions(db_path: Path | None = None) -> dict[str, dict[str, A
         lock = FileLock(lock_file, timeout=LOCK_TIMEOUT)
         lock.acquire()
 
-        return json.loads(db_path.read_text())
-    except (OSError, json.JSONDecodeError) as e:
-        logger.warning(f"Failed to read installation database at {db_path}: {e}")
-        return {}
+        return _read_database(db_path)
     finally:
         if lock and lock.is_locked:
             lock.release()
@@ -96,6 +131,7 @@ def save_installed_version(
     host: str,
     targets: list[str],
     db_path: Path | None = None,
+    install_id: str | None = None,
 ) -> str:
     """
     Save installation details to the database.
@@ -114,17 +150,7 @@ def save_installed_version(
     if db_path is None:
         db_path = Path(CONFIG_DIR) / STATUS_DB_FILENAME
 
-    # If this exact toolchain is already recorded, skip writing a new entry
-    existing_id = is_version_installed(
-        msvc_toolset_version, sdk_build_number, host, targets, db_path
-    )
-    if existing_id:
-        logger.info(f"Installation already recorded as {existing_id}, skipping write.")
-        return existing_id
-
-    # Generate a unique ID for this installation
-    install_id = str(uuid.uuid4())
-
+    db_path.parent.mkdir(parents=True, exist_ok=True)
     lock_file = Path(str(db_path) + ".lock")
     lock = None
 
@@ -133,13 +159,17 @@ def save_installed_version(
         lock = FileLock(lock_file, timeout=LOCK_TIMEOUT)
         lock.acquire()
 
-        # Get existing installations
-        installations = {}
-        if db_path.exists():
-            try:
-                installations = json.loads(db_path.read_text())
-            except (OSError, json.JSONDecodeError):
-                logger.warning("Failed to read existing database, creating new one")
+        installations = _read_database(db_path)
+
+        if install_id is None:
+            install_id = next(
+                (
+                    iid
+                    for iid, rec in installations.items()
+                    if Path(rec["path"]).resolve() == output_dir.resolve()
+                ),
+                str(uuid.uuid4()),
+            )
 
         # Add new installation
         installations[install_id] = {
@@ -246,11 +276,7 @@ def remove_installation(
         if not db_path.exists():
             return False
 
-        try:
-            installations = json.loads(db_path.read_text())
-        except (OSError, json.JSONDecodeError):
-            logger.error("Failed to read installation database")
-            return False
+        installations = _read_database(db_path)
 
         # Check if installation exists
         if install_id not in installations:
