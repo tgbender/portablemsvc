@@ -38,6 +38,10 @@ def _version_key(version: str) -> tuple[int, ...]:
     return tuple(int(part) for part in version.split("."))
 
 
+def _component_pattern(component: str) -> re.Pattern[str]:
+    return re.compile(r"microsoft\.vc\.(\d+(?:\.\d+)+)\." + re.escape(component) + r"\.base")
+
+
 def _compiler_stem(pid: str, pattern: re.Pattern[str]) -> str:
     match = pattern.fullmatch(pid)
     if match is None:
@@ -61,6 +65,14 @@ def _package(
     return max(candidates, key=lambda p: _version_key(p["version"]))
 
 
+def _alias_package(packages: PackageLookup, alias: str, pattern: re.Pattern[str]) -> PackageRecord:
+    dependencies = _package(packages, alias).get("dependencies", {})
+    choices = [pid for pid in dependencies if pattern.fullmatch(pid.lower())]
+    if len(choices) != 1:
+        raise ValueError(f"Ambiguous or missing dependency for {alias}")
+    return _package(packages, choices[0], dependencies[choices[0]])
+
+
 def resolve_msvc_2026(
     packages: PackageLookup,
     host: str,
@@ -70,7 +82,7 @@ def resolve_msvc_2026(
     preview_tools: bool = False,
 ) -> MsvcResolution:
     """Follow released/preview aliases, preserving each concrete package revision."""
-    pattern = re.compile(r"^microsoft\.vc\.(\d+(?:\.\d+)+)\.tools\.hostx64\.targetx64\.base$")
+    pattern = _component_pattern("tools.hostx64.targetx64")
     versions = {}
     for pid in packages:
         match = pattern.fullmatch(pid)
@@ -82,12 +94,8 @@ def resolve_msvc_2026(
             if preview_tools
             else "Microsoft.VisualCpp.Tools.HostX64.TargetX64"
         )
-        dependencies = _package(packages, alias).get("dependencies", {})
-        choices = [pid for pid in dependencies if pattern.fullmatch(pid.lower())]
-        if len(choices) != 1:
-            raise ValueError(f"Ambiguous or missing compiler dependency for {alias}")
-        pid = choices[0].lower()
-        selected = _package(packages, pid, dependencies[choices[0]])
+        selected = _alias_package(packages, alias, pattern)
+        pid = selected["id"].lower()
     else:
         choices = [
             pid
@@ -102,14 +110,24 @@ def resolve_msvc_2026(
             packages, pid, requested_version if requested_version.count(".") == 2 else None
         )
     stem = _compiler_stem(pid, pattern)
+    legacy = stem.count(".") == 3
     concrete = {}
     # Keep the established portable component list. Catalog dependencies also
     # describe MSBuild/IDE integration and other host tools; installing that whole
     # graph would change the portable layout and pull unrelated architectures.
     for name in get_msvc_packages(stem, host, targets):
         key = name.lower()
-        record = selected if key == pid else _package(packages, key)
-        concrete[key] = record
+        if key == pid:
+            record = selected
+        elif legacy and key not in packages and ".crt.redist." in key:
+            # Some older toolsets share the released runtime for this target.
+            component = key.removeprefix(f"microsoft.vc.{stem}.").removesuffix(".base")
+            record = _alias_package(
+                packages, f"microsoft.visualcpp.{component}", _component_pattern(component)
+            )
+        else:
+            record = _package(packages, key)
+        concrete[record["id"].lower()] = record
         if not record.get("payloads"):
             raise ValueError(f"Required compiler package has no payloads: {name}")
     resolved_lookup = {**packages, **{key: [record] for key, record in concrete.items()}}
@@ -118,7 +136,7 @@ def resolve_msvc_2026(
         "selected_msvc": {
             "toolset_version": ".".join(stem.split(".")[:2]),
             # Old ID suffix semantics remain unchanged for legacy packages.
-            "package_version": stem if stem.count(".") == 3 else selected["version"],
+            "package_version": stem if legacy else selected["version"],
             "manifest_version": selected["version"],
             "package_id": pid,
         },

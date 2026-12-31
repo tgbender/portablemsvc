@@ -64,6 +64,36 @@ def test_released_alias_must_resolve_to_its_declared_compiler():
         resolve_msvc_2026(packages, "x64", ["x64"])
 
 
+def test_legacy_compiler_uses_released_runtime_only_when_its_own_is_absent():
+    manifest = catalog("vs2026")
+    direct = "microsoft.vc.14.44.17.14.crt.redist.x64.base"
+    shared = "Microsoft.VC.14.51.CRT.Redist.X64.base"
+    dependencies = {
+        shared: "14.51.36247",
+        "Microsoft.VisualCpp.CRT.Redist.Resources": "14.51.36247",
+    }
+    manifest["packages"].append(
+        {
+            "id": "Microsoft.VisualCpp.CRT.Redist.X64",
+            "version": "14.51.36247",
+            "dependencies": dependencies,
+        }
+    )
+    assert direct in parse_vs_manifest(manifest, msvc_version="14.44")["msvc_packages"]
+
+    # Model the 14.43 layout using the legacy compiler in the trimmed fixture.
+    manifest["packages"] = [p for p in manifest["packages"] if p["id"].lower() != direct]
+    assert "14.44" in available_versions(manifest)["msvc"]
+    parsed = parse_vs_manifest(manifest, msvc_version="14.44.17.14")
+    assert parsed["selected_msvc"]["toolset_version"] == "14.44"
+    assert shared.lower() in parsed["msvc_packages"]
+    assert parsed["msvc_payloads"][shared + ".vsix"]["package"] == shared.lower()
+
+    dependencies[shared] = "99.0"
+    with pytest.raises(ValueError, match="Required compiler package not found"):
+        parse_vs_manifest(manifest, msvc_version="14.44")
+
+
 def test_vs2026_payloads_match_frozen_package_records():
     from pathlib import PureWindowsPath
 
