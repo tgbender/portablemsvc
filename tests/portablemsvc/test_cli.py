@@ -324,11 +324,28 @@ def test_get_path_by_id(portablemsvc, system_install):
 
 
 @pytest.mark.cli
-def test_get_path_json_format(portablemsvc):
-    """get-path returns clean output for scripting."""
-    result = portablemsvc["get-path"]()
+def test_get_path_prints_only_the_path(portablemsvc_isolated, isolated_data_dirs):
+    """The scripting interface works without an existing system installation."""
+    from portablemsvc.install_status import STATUS_DB_FILENAME, save_installed_version
 
-    # Should be a single line with just the path
-    lines = result.strip().split("\n")
-    assert len(lines) == 1
-    assert Path(lines[0]).exists()
+    root = isolated_data_dirs["data"] / "Test Kit"
+    root.mkdir()
+    save_installed_version(
+        output_dir=root,
+        msvc_toolset_version="14.44",
+        msvc_package_version="14.44.17.14",
+        msvc_vctools_version="14.44.35207",
+        sdk_version="10.0.26100.0",
+        sdk_build_number="26100",
+        host="x64",
+        targets=["x64"],
+        db_path=isolated_data_dirs["config"] / STATUS_DB_FILENAME,
+    )
+    assert portablemsvc_isolated["get-path"]().splitlines() == [str(root.resolve())]
+
+
+@pytest.mark.cli
+def test_get_path_with_empty_index(portablemsvc_isolated):
+    _, stdout, stderr = portablemsvc_isolated["get-path"].run(retcode=1)
+    assert stdout == ""
+    assert "No installations found" in stderr

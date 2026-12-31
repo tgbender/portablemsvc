@@ -126,8 +126,8 @@ description = "Run most tests including slow_installs but not network_heavy"
 run = "uv run pytest --run-installs -m 'not network_heavy'"
 
 [tasks.test-all]
-description = "Run all tests including integration (downloads ~20GB)"
-run = "uv run pytest --run-installs"
+description = "Run all tests including installation and live certificate checks"
+run = "uv run pytest --run-installs --run-network"
 
 ### OTHER
 [tasks.check-venv]

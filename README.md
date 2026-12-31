@@ -392,13 +392,13 @@ Huge thanks to [@mmozeiko](https://github.com/mmozeiko) for foundational work on
 Run the test suite:
 
 ```bash
-# Fast tests (no downloads)
+# Fast tests, including catalog and small download checks
 mise run test
 
 # Most tests including slow_installs but not integration (~20GB downloads)
 mise run test-most
 
-# Full tests including integration (~20GB downloads)
+# Full suite including integration and live certificate checks (~20GB downloads)
 mise run test-all
 ```
 
