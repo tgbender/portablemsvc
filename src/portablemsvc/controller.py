@@ -1,31 +1,16 @@
-import json
 import logging
-import os
-import shutil
-import uuid
-from collections.abc import Generator
-from contextlib import contextmanager
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
-from filelock import FileLock
-
-from .config import CACHE_DIR, DATA_DIR, DEFAULT_HOST, DEFAULT_TARGET
+from . import install_output
+from .config import CACHE_DIR, DEFAULT_HOST, DEFAULT_TARGET
 from .download import download_files
 from .download_manifest import download_manifest_files
-from .extract import (
-    INSTALL_MARKER,
-    MsiExtractor,
-    _validate_replaceable_output_dir,
-    extract_into_stage,
-    publish_directory,
-    staged_install,
-)
+from .extract import MsiExtractor, extract_into_stage
 from .install import _generate_env_spec, _write_activation_scripts, install_msvc_components
 from .install_status import (
     find_matching_install,
     get_installed_versions,
-    installation_key,
     save_installed_version,
 )
 from .lockfile import Lockfile
@@ -36,39 +21,6 @@ from .parse_msi import parse_msi_for_cabs
 logger = logging.getLogger(__name__)
 
 __all__ = ["get_available_versions", "install_msvc", "install_from_lockfile"]
-
-
-def _default_output_dir(lockfile: Lockfile, package_version: str, sdk_build: str) -> Path:
-    """Preserve legacy names unless another artifact/architecture set owns them."""
-    root = Path(DATA_DIR) / f"msvc-{package_version}_sdk-{sdk_build}"
-    if not root.exists() or (root.is_dir() and not any(root.iterdir())):
-        return root
-    data = lockfile.to_dict()
-    key = installation_key(data)
-    try:
-        existing = json.loads((root / "portablemsvc.lock").read_text(encoding="utf-8"))
-        if installation_key(existing) == key:
-            return root
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        pass
-    return root.with_name(f"{root.name}_{data['host']}_{'-'.join(data['targets'])}_{key[:12]}")
-
-
-@contextmanager
-def _installation_output_dir(
-    output_dir: Path | None, lockfile: Lockfile
-) -> Generator[Path, None, None]:
-    """Hold default-name selection until publication makes its owner visible."""
-    if output_dir is not None:
-        yield output_dir.resolve()
-        return
-    resolved = lockfile.to_dict()["resolved"]
-    package_version = resolved["msvc"]["package_version"]
-    sdk_build = resolved["sdk"]["build_number"]
-    selection_lock = Path(DATA_DIR) / f".msvc-{package_version}_sdk-{sdk_build}.selection.lock"
-    selection_lock.parent.mkdir(parents=True, exist_ok=True)
-    with FileLock(selection_lock, timeout=60):
-        yield _default_output_dir(lockfile, package_version, sdk_build).resolve()
 
 
 def _record_completed_install(root: Path, result: dict[str, Any], host: str, targets: list[str]):
@@ -94,45 +46,6 @@ def _install_id_for_output(root: Path) -> str | None:
         ),
         None,
     )
-
-
-@contextmanager
-def _preserve_external_lockfile(
-    path: Path | None, output_dir: Path
-) -> Generator[Path | None, None, None]:
-    """Roll back exported metadata with the installation, preserving exact bytes."""
-    if path is not None:
-        # Collapse dot segments without following a symlink at the export path.
-        path = Path(os.path.abspath(path))
-    if path is None or path.is_relative_to(output_dir):
-        # Files inside the installation are covered by directory rollback.
-        yield path
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with FileLock(str(path) + ".lock", timeout=60):
-        backup = path.with_name(f".backup-{uuid.uuid4().hex[:12]}")
-        if backup.exists() or backup.is_symlink():
-            raise FileExistsError(backup)
-        if path.exists() or path.is_symlink():
-            shutil.copy2(path, backup, follow_symlinks=False)
-        try:
-            yield path
-        except BaseException:
-            try:
-                if backup.exists() or backup.is_symlink():
-                    backup.replace(path)
-                else:
-                    path.unlink(missing_ok=True)
-            except OSError as error:
-                raise RuntimeError(
-                    f"External lockfile rollback failed for {path}; backup path: {backup}"
-                ) from error
-            raise
-        else:
-            try:
-                backup.unlink(missing_ok=True)
-            except OSError:
-                logger.warning("Installation complete; old lockfile backup retained at %s", backup)
 
 
 def get_available_versions(
@@ -175,7 +88,7 @@ def install_msvc(
         raise RuntimeError("License not accepted; installation aborted.")
     get_installed_versions()  # Reject a corrupt index before downloads.
     if output_dir is not None:
-        _validate_replaceable_output_dir(output_dir)
+        install_output.validate_replaceable_output_dir(output_dir)
 
     # 1) fetch & parse manifest so we know the actual full versions
     vs_manifest, source_info = get_vs_manifest(channel=channel, cache=cache, vs_version=vs_version)
@@ -287,7 +200,7 @@ def install_from_lockfile(
         raise RuntimeError("License not accepted; installation aborted.")
     get_installed_versions()  # Reject a corrupt index before downloads.
     if output_dir is not None:
-        _validate_replaceable_output_dir(output_dir)
+        install_output.validate_replaceable_output_dir(output_dir)
 
     logger.info(f"Loading lockfile from: {lockfile_path}")
     lockfile = Lockfile.load(lockfile_path)
@@ -344,8 +257,8 @@ def _complete_install(
 ) -> dict[str, Any]:
     resolved = lockfile.to_dict()["resolved"]
     with (
-        _installation_output_dir(output_dir, lockfile) as output_dir,
-        staged_install(output_dir) as stage,
+        install_output.installation_output_dir(output_dir, lockfile) as output_dir,
+        install_output.staged_install(output_dir) as stage,
     ):
         extracted = extract_into_stage(
             files_map,
@@ -382,10 +295,10 @@ def _complete_install(
         lockfile.set_env_spec(spec, output_dir)
         lockfile.set_install_id(result["install_id"])
         lockfile.write(stage / "portablemsvc.lock")
-        (stage / INSTALL_MARKER).write_text(result["install_id"], encoding="utf-8")
+        (stage / install_output.INSTALL_MARKER).write_text(result["install_id"], encoding="utf-8")
         with (
-            _preserve_external_lockfile(lockfile_path, output_dir) as lockfile_path,
-            publish_directory(stage, output_dir),
+            install_output.preserve_external_lockfile(lockfile_path, output_dir) as lockfile_path,
+            install_output.publish_directory(stage, output_dir),
         ):
             if (
                 lockfile_path is not None

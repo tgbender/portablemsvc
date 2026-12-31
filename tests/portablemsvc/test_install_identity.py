@@ -1,7 +1,7 @@
 import copy
 import json
 
-from portablemsvc.controller import _default_output_dir
+from portablemsvc.install_output import _default_output_dir
 from portablemsvc.install_status import find_matching_install
 from portablemsvc.lockfile import Lockfile
 
@@ -103,7 +103,7 @@ def test_reuse_respects_explicit_output_and_architecture(tmp_path):
 
 
 def test_default_destinations_preserve_existing_target_and_servicing_build(tmp_path, monkeypatch):
-    monkeypatch.setattr("portablemsvc.controller.DATA_DIR", tmp_path)
+    monkeypatch.setattr("portablemsvc.install_output.DATA_DIR", tmp_path)
     lock = Lockfile(channel="release", host="x64", targets=["x64"])
     lock.data["files"] = [{"filename": "sdk.msi", "sha256": "a" * 64}]
     original = _default_output_dir(lock, "14.44.17.14", "26100")
@@ -161,7 +161,7 @@ def test_malformed_local_pin_does_not_hide_valid_candidate(tmp_path, caplog):
 
 
 def test_target_order_is_part_of_destination_identity(tmp_path, monkeypatch):
-    monkeypatch.setattr("portablemsvc.controller.DATA_DIR", tmp_path)
+    monkeypatch.setattr("portablemsvc.install_output.DATA_DIR", tmp_path)
     lock = Lockfile(channel="release", host="x64", targets=["x64", "x86"])
     root = _default_output_dir(lock, "14.44.17.14", "26100")
     root.mkdir()

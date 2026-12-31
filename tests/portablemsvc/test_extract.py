@@ -14,9 +14,9 @@ from portablemsvc.extract import (
     _extract_zip_file,
     _safe_artifact_name,
     _safe_destination_path,
-    _validate_replaceable_output_dir,
     extract_package_files,
 )
+from portablemsvc.install_output import validate_replaceable_output_dir
 from portablemsvc.lockfile import Lockfile
 from portablemsvc.parse_msi import get_msi_cab_files
 
@@ -149,7 +149,7 @@ def test_output_replacement_rejects_arbitrary_non_empty_directory(tmp_path: Path
     (output / "important.txt").write_text("do not delete", encoding="utf-8")
 
     with pytest.raises(ValueError, match="Refusing to replace non-empty directory"):
-        _validate_replaceable_output_dir(output)
+        validate_replaceable_output_dir(output)
 
     assert (output / "important.txt").exists()
 
@@ -159,7 +159,7 @@ def test_output_replacement_rejects_directory_with_only_vc_marker(tmp_path: Path
     (output / "VC").mkdir(parents=True)
 
     with pytest.raises(ValueError, match="Refusing to replace non-empty directory"):
-        _validate_replaceable_output_dir(output)
+        validate_replaceable_output_dir(output)
 
     assert (output / "VC").exists()
 

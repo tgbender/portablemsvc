@@ -10,7 +10,7 @@ import pytest
 from filelock import FileLock
 from typer.testing import CliRunner
 
-from portablemsvc import cli, controller
+from portablemsvc import cli, controller, install_output
 from portablemsvc.install_status import InstallationDatabaseError, find_matching_install
 from portablemsvc.lockfile import Lockfile
 
@@ -57,6 +57,7 @@ def installation(tmp_path, monkeypatch):
     temp.mkdir()
     monkeypatch.setattr("portablemsvc.install_status.CONFIG_DIR", config)
     monkeypatch.setattr("portablemsvc.extract.TEMP_DIR", temp)
+    monkeypatch.setattr(install_output, "TEMP_DIR", temp)
     monkeypatch.setattr(controller, "download_files", lambda *a, **kw: {archive.name: archive})
     monkeypatch.setattr("portablemsvc.install._collect_tool_versions", lambda *a: {})
     return source, tmp_path / "output", config / "installed.json"
@@ -363,7 +364,7 @@ def test_overlapping_default_installs_preserve_both_configurations(
     installation, monkeypatch, difference
 ):
     source, _, db = installation
-    monkeypatch.setattr(controller, "DATA_DIR", source.parent / "data")
+    monkeypatch.setattr(install_output, "DATA_DIR", source.parent / "data")
     first_lock = Lockfile.load(source)
     second_lock = copy.deepcopy(first_lock)
     filename = first_lock.data["files"][0]["filename"]

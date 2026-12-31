@@ -1,11 +1,9 @@
 from __future__ import annotations
 
-import json
 import logging
 import os
 import shutil
 import tempfile
-import uuid
 import zipfile
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
@@ -15,8 +13,8 @@ from typing import Protocol
 from plumbum import local
 from plumbum.commands import ProcessExecutionError
 
-from .config import CACHE_DIR, CONFIG_DIR, DATA_DIR, TEMP_DIR
-from .install_status import destination_lock, get_installed_versions
+from . import install_output
+from .config import TEMP_DIR
 from .lockfile import Lockfile
 from .parse_msi import extract_cab_names as _get_msi_cab_files
 
@@ -81,62 +79,6 @@ def _safe_artifact_name(name: str) -> str:
     if path.is_absolute() or path.name != name or name in {"", ".", ".."} or ":" in name:
         raise ValueError(f"Unsafe package artifact name: {name!r}")
     return name
-
-
-INSTALL_MARKER = ".portablemsvc-install"
-
-
-def _looks_like_portablemsvc_output(path: Path) -> bool:
-    """A version-controlled toolchain pin alone never establishes local ownership."""
-    if (path / ".git").exists():
-        return False
-    try:
-        data = json.loads((path / "portablemsvc.lock").read_bytes())
-        if not isinstance(data, dict) or data.get("lockfile_version") != "1.0":
-            return False
-        install_id = data.get("install_id")
-        if not isinstance(install_id, str) or not install_id:
-            return False
-        marker = path / INSTALL_MARKER
-        if marker.exists():
-            return marker.read_text(encoding="utf-8") == install_id
-        # Legacy kits predate the marker. Require both the registered location
-        # and local metadata, even when the pin contains an ID.
-        if not (path / "env.json").is_file() or not (path / "activate.cmd").is_file():
-            return False
-    except (OSError, ValueError):
-        return False
-    record = get_installed_versions().get(install_id)
-    return bool(record and record.get("path") and Path(record["path"]).resolve() == path.resolve())
-
-
-def _validate_replaceable_output_dir(output_dir: Path) -> None:
-    resolved = output_dir.resolve()
-
-    if resolved == Path(resolved.anchor):
-        raise ValueError(f"Refusing to replace drive root: {output_dir}")
-
-    protected_dirs = {
-        Path.cwd().resolve(),
-        Path.home().resolve(),
-        Path(TEMP_DIR).resolve(),
-        Path(CACHE_DIR).resolve(),
-        Path(CONFIG_DIR).resolve(),
-        Path(DATA_DIR).resolve(),
-    }
-    if any(resolved == d or resolved in d.parents for d in protected_dirs):
-        raise ValueError(f"Refusing to replace protected directory: {output_dir}")
-
-    if not output_dir.exists():
-        return
-    if not output_dir.is_dir():
-        raise ValueError(f"Refusing to replace non-directory output path: {output_dir}")
-
-    if any(output_dir.iterdir()) and not _looks_like_portablemsvc_output(output_dir):
-        raise ValueError(
-            "Refusing to replace non-empty directory that does not look like a "
-            f"PortableMSVC install: {output_dir}"
-        )
 
 
 def _msi_long_name(name: str) -> str:
@@ -326,55 +268,6 @@ def _extract_msi_file(msi_path: Path, destination: Path) -> set[Path]:
     return MsiexecMsiExtractor().extract(msi_path, destination)
 
 
-@contextmanager
-def staged_install(output_dir: Path) -> Generator[Path, None, None]:
-    """Use one short, same-volume sibling even for long or suffixed kit names."""
-    output_dir = output_dir.resolve()
-    _validate_replaceable_output_dir(output_dir)
-    output_dir.parent.mkdir(parents=True, exist_ok=True)
-    with destination_lock(output_dir):
-        _validate_replaceable_output_dir(output_dir)
-        stage = Path(tempfile.mkdtemp(prefix=".", dir=output_dir.parent))
-        try:
-            yield stage
-        finally:
-            if stage.exists():
-                shutil.rmtree(stage)
-
-
-@contextmanager
-def publish_directory(stage: Path, destination: Path) -> Generator[None, None, None]:
-    """Keep the old directory until publication and the caller's DB write succeed."""
-    backup = destination.with_name(f".b{uuid.uuid4().hex[:8]}")
-    if backup.exists() or backup.is_symlink():
-        raise FileExistsError(backup)
-    _validate_replaceable_output_dir(destination)
-    if destination.exists():
-        destination.rename(backup)
-    published = False
-    try:
-        stage.rename(destination)
-        published = True
-        yield
-    except BaseException:
-        try:
-            if published:
-                destination.rename(stage)
-            if backup.exists():
-                backup.rename(destination)
-        except OSError as exc:
-            raise RuntimeError(
-                f"Could not restore installation; backup retained at {backup}"
-            ) from exc
-        raise
-    else:
-        if backup.exists():
-            try:
-                shutil.rmtree(backup)
-            except OSError:
-                logger.warning("Installation complete; old backup retained at %s", backup)
-
-
 def extract_package_files(
     files_map: dict[str, Path],
     output_dir: Path,
@@ -385,7 +278,7 @@ def extract_package_files(
 ) -> dict[str, set[Path]]:
     """Standalone extraction has the same single publication boundary as installation."""
     output_dir = output_dir.resolve()
-    with staged_install(output_dir) as stage:
+    with install_output.staged_install(output_dir) as stage:
         results = extract_into_stage(
             files_map, stage, extract_msvc, extract_sdk, lockfile, msi_extractor
         )
@@ -393,7 +286,7 @@ def extract_package_files(
             kind: {output_dir / p.relative_to(stage) for p in paths}
             for kind, paths in results.items()
         }
-        with publish_directory(stage, output_dir):
+        with install_output.publish_directory(stage, output_dir):
             return relocated
 
 

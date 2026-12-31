@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from portablemsvc import controller
-from portablemsvc.extract import _validate_replaceable_output_dir
+from portablemsvc.install_output import validate_replaceable_output_dir
 
 
 def local_kit(root, monkeypatch):
@@ -56,7 +56,7 @@ def test_project_lock_cannot_authorize_directory_replacement(
 def test_legacy_kit_requires_matching_local_record(tmp_path: Path, monkeypatch):
     root = tmp_path / "kit"
     local_kit(root, monkeypatch)
-    _validate_replaceable_output_dir(root)
+    validate_replaceable_output_dir(root)
     (tmp_path / "config" / "installed.json").unlink()
     with pytest.raises(ValueError, match="Refusing to replace"):
-        _validate_replaceable_output_dir(root)
+        validate_replaceable_output_dir(root)
