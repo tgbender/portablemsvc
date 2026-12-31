@@ -97,6 +97,26 @@ def test_vs2026_payloads_match_frozen_package_records():
     assert parsed["selected_sdk"]["manifest_version"] == "10.0.28000.4"
 
 
+def test_legacy_sdk_skips_onecore_headers_but_requires_desktop_files():
+    manifest = catalog("vs2026")
+    # The trimmed fixture retains the 22621 component but omits its MSI list.
+    sdk = next(p for p in manifest["packages"] if p["id"] == "Win11SDK_10.0.26100")
+    sdk = {**sdk, "id": "Win11SDK_10.0.22621", "version": "10.0.22621.7"}
+    sdk["payloads"] = [p for p in sdk["payloads"] if "OnecoreUap" not in p["fileName"]]
+    manifest["packages"].append(sdk)
+
+    assert available_versions(manifest)["sdk"] == ["22621", "26100", "28000"]
+    parsed = parse_vs_manifest(manifest, sdk_version="22621")
+    assert parsed["selected_sdk"]["build_number"] == "22621"
+    assert not any("OnecoreUap" in name for name in parsed["sdk_payloads"])
+    assert "Windows SDK Desktop Headers x64-x86_en-us.msi" in parsed["sdk_payloads"]
+    assert "Windows SDK Desktop Libs x64-x86_en-us.msi" in parsed["sdk_payloads"]
+
+    sdk["payloads"] = [p for p in sdk["payloads"] if "Desktop Headers x64" not in p["fileName"]]
+    with pytest.raises(ValueError, match="Required SDK payload not found: .*Desktop Headers x64"):
+        parse_vs_manifest(manifest, sdk_version="22621")
+
+
 def test_required_sdk_msi_is_not_silently_skipped():
     manifest = catalog("vs2026")
     sdk = next(p for p in manifest["packages"] if p["id"] == "Win11SDK_10.0.28000")

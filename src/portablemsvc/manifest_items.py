@@ -44,7 +44,7 @@ def get_msvc_packages(msvc_full_ver, host, targets):
         raise ValueError(f"Failed to determine required MSVC packages: {e}") from e
 
 
-def get_sdk_packages(targets):
+def get_sdk_packages(targets: list[str], build_number: str) -> list[str]:
     """Get the list of SDK packages needed."""
     from .config import ALL_TARGETS
 
@@ -53,19 +53,21 @@ def get_sdk_packages(targets):
         sdk_packages = [
             "Windows SDK for Windows Store Apps Tools-x86_en-us.msi",
             "Windows SDK for Windows Store Apps Headers-x86_en-us.msi",
-            "Windows SDK for Windows Store Apps Headers OnecoreUap-x86_en-us.msi",
             "Windows SDK for Windows Store Apps Libs-x86_en-us.msi",
             "Universal CRT Headers Libraries and Sources-x86_en-us.msi",
         ]
 
-        # All architectures need headers
-        for target in ALL_TARGETS:
-            sdk_packages.extend(
-                [
-                    f"Windows SDK Desktop Headers {target}-x86_en-us.msi",
-                    f"Windows SDK OnecoreUap Headers {target}-x86_en-us.msi",
-                ]
+        # Older SDKs ship without separate OneCoreUAP header installers.
+        separate_onecore_headers = build_number not in {"19041", "22621"}
+        if separate_onecore_headers:
+            sdk_packages.append(
+                "Windows SDK for Windows Store Apps Headers OnecoreUap-x86_en-us.msi"
             )
+
+        for target in ALL_TARGETS:
+            sdk_packages.append(f"Windows SDK Desktop Headers {target}-x86_en-us.msi")
+            if separate_onecore_headers:
+                sdk_packages.append(f"Windows SDK OnecoreUap Headers {target}-x86_en-us.msi")
 
         # Only requested targets need libs
         for target in targets:

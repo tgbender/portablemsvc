@@ -175,11 +175,7 @@ def _require_target_support(
     host: str,
     targets: list[str],
 ) -> None:
-    """Fail before downloads when a target lacks what the install layout check requires.
-
-    Other listed packages stay optional: SDKs 19041 and 22621, for example, ship
-    no OnecoreUap headers, and installs from them work without those headers.
-    """
+    """Fail before downloads when a target lacks what the install layout check requires."""
     sdk_payloads = {
         p["fileName"].replace("\\", "/") for p in selected_sdk["package_info"].get("payloads", [])
     }
@@ -303,7 +299,7 @@ def _resolve_packages(
     selected_sdk = _select_sdk_version(sdk_versions, sdk_version)
 
     # Get package lists
-    sdk_packages = get_sdk_packages(targets)
+    sdk_packages = get_sdk_packages(targets, selected_sdk["build_number"])
 
     # Get SDK package info
     sdk_pkg_info = _get_sdk_package_info(packages, selected_sdk["package_id"])
