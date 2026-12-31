@@ -210,8 +210,8 @@ Without an explicit selection, `get-path`, `get-activate` and `register` choose
 the highest installed MSVC toolset, then the highest primary `cl.exe` file
 version recorded in `env.json`. A known compiler version wins over a missing
 one. Equal versions, including two unknown versions, favor the newest install.
-Automatic selection skips missing directories and keeps their records so
-toolchains on disconnected drives are available again when reconnected.
+Automatic selection skips missing or incomplete kits and keeps their records.
+An explicit ID fails if its kit is incomplete.
 
 Use `--id` to select a specific installed kit. For reproducible builds,
 `get-path --lockfile` and `get-activate --lockfile` match the exact package
@@ -339,6 +339,11 @@ New installations write v2 locks. Use a v2-capable PortableMSVC in CI. This
 version also reads v1 locks. To replace a lock that contains local paths, replay
 it into a fresh directory and copy the newly generated lock back to your
 repository. Replay leaves the source file intact.
+
+Some 0.3.0 locks for SDK 26100 omit the SDK installers entirely. If replay
+reports missing SDK headers or libraries, regenerate the kit and its lock
+from the catalog with `portablemsvc install --vs-version 2022 --sdk-version 26100`.
+Specify the original `--msvc-version` and targets if needed.
 
 Lockfiles are executable supply-chain input: they contain exact package URLs and
 hashes. Only use lockfiles from repositories and commits you trust.

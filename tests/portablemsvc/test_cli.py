@@ -328,10 +328,11 @@ def test_get_path_by_id(portablemsvc, system_install):
 @pytest.mark.cli
 def test_get_path_prints_only_the_path(portablemsvc_isolated, isolated_data_dirs):
     """The scripting interface works without an existing system installation."""
+    from test_install_identity import recorded_install
+
     from portablemsvc.install_status import STATUS_DB_FILENAME, save_installed_version
 
-    root = isolated_data_dirs["data"] / "Test Kit"
-    root.mkdir()
+    root, _, _ = recorded_install(isolated_data_dirs["data"] / "Test Kit")
     save_installed_version(
         output_dir=root,
         msvc_toolset_version="14.44",

@@ -217,8 +217,8 @@ def _version_parts(version: object) -> tuple[int, ...]:
         return ()
 
 
-def default_install_id(installs: dict[str, dict[str, Any]]) -> str | None:
-    """Rank available kits by toolset, compiler build and installation time."""
+def _preferred_id(installs: dict[str, dict[str, Any]]) -> str | None:
+    """Rank candidates by toolset, compiler build and installation time."""
     toolsets = {
         iid: _version_parts(record.get("msvc_toolset_version"))
         for iid, record in installs.items()
@@ -270,6 +270,45 @@ def locked_record(
             yield current
 
 
+def _validate_recorded_kit(root: Path, record: dict[str, Any]) -> None:
+    version = record["msvc_vctools_version"]
+    host, targets = record["host"], record["targets"]
+    validate_install_layout(root, version, record["sdk_version"], host, targets)
+    env = json.loads((root / "env.json").read_bytes())
+    expected_cc = root / "VC/Tools/MSVC" / version / f"bin/Host{host}" / targets[0] / "cl.exe"
+    if Path(env["CC"]) != expected_cc:
+        raise ValueError("env.json points to the wrong compiler")
+    for ext in ("cmd", "ps1", "xsh"):
+        if not (root / f"activate.{ext}").is_file():
+            raise ValueError(f"Missing activate.{ext}")
+
+
+def select_installation(install_id: str | None = None) -> tuple[str, dict[str, Any]] | None:
+    """Check the winner under its destination lock. Only automatic requests can retry."""
+    installs = get_installed_versions()
+    failure = None
+    while installs:
+        candidate = install_id if install_id is not None else _preferred_id(installs)
+        if candidate is None or candidate not in installs:
+            break
+        root = Path(installs.pop(candidate)["path"])
+        with locked_record(candidate, root) as record:
+            if not record or not root.is_dir():
+                continue
+            try:
+                _validate_recorded_kit(root, record)
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                failure = f"Unusable installation at {root}: {error}"
+                if install_id is not None:
+                    break
+                logger.debug("Skipping %s", failure)
+                continue
+            return candidate, record
+    if failure:
+        raise ValueError(f"{failure}. Reinstall the toolchain to repair it.")
+    return None
+
+
 def find_matching_install(
     files: dict[str, str],
     host: str,
@@ -302,10 +341,7 @@ def find_matching_install(
             try:
                 installed = Lockfile.load(root / "portablemsvc.lock")
                 lock = installed.data
-                env = json.loads((root / "env.json").read_text(encoding="utf-8"))
                 if lock["host"] != host or lock["targets"] != targets:
-                    continue
-                if any(not (root / f"activate.{ext}").is_file() for ext in ("cmd", "ps1", "xsh")):
                     continue
                 if local_install_id(root, lock) not in (None, install_id):
                     continue
@@ -325,14 +361,8 @@ def find_matching_install(
                         if name.endswith(".cab")
                     ):
                         continue
-                version = record["msvc_vctools_version"]
-                expected_cc = (
-                    root / "VC/Tools/MSVC" / version / f"bin/Host{host}" / targets[0] / "cl.exe"
-                )
-                if Path(env["CC"]) != expected_cc:
-                    continue
-                validate_install_layout(root, version, record["sdk_version"], host, targets)
-                validate_telemetry_removed(root, version, host, targets)
+                _validate_recorded_kit(root, record)
+                validate_telemetry_removed(root, record["msvc_vctools_version"], host, targets)
             except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
                 logger.warning("Skipping unusable installation %s: %s", root, error)
                 continue

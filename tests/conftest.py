@@ -89,14 +89,13 @@ def lockfile_install_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
 @pytest.fixture(scope="session")
 def system_install():
     """Existing system install selected the same way as get-path/register defaults."""
-    from portablemsvc.install_status import default_install_id, get_installed_versions
+    from portablemsvc.install_status import select_installation
 
-    installs = get_installed_versions()
-    latest_id = default_install_id(installs)
-    if latest_id is None:
+    selected = select_installation()
+    if selected is None:
         pytest.skip("No system MSVC install found. Run 'portablemsvc install' first.")
 
-    latest_info = installs[latest_id]
+    latest_id, latest_info = selected
 
     return {
         "install_id": latest_id,

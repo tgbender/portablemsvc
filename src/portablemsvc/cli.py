@@ -7,12 +7,7 @@ import typer
 
 from .config import ALL_HOSTS, ALL_TARGETS, DEFAULT_HOST, DEFAULT_VS_VERSION
 from .controller import install_msvc
-from .install_status import (
-    default_install_id,
-    find_matching_install,
-    get_installed_versions,
-    locked_record,
-)
+from .install_status import find_matching_install, get_installed_versions, select_installation
 from .lockfile import Lockfile
 from .manifest import get_license_url, get_vs_manifest
 from .parse_manifest import available_versions
@@ -296,19 +291,13 @@ def _lookup_lockfile(path: str) -> tuple[str, dict]:
 def _resolve_install(install_id: str | None, lockfile: str | None) -> tuple[str, dict]:
     if lockfile:
         return _lookup_lockfile(lockfile)
-    installs = get_installed_versions()
-    while installs:
-        candidate = install_id if install_id is not None else default_install_id(installs)
-        if candidate is None or candidate not in installs:
-            break
-        root = Path(installs[candidate]["path"])
-        with locked_record(candidate, root) as record:
-            if record and root.is_dir():
-                return candidate, record
-        if install_id is not None:
-            break
-        # It disappeared while waiting. Retry only in this in-memory snapshot.
-        del installs[candidate]
+    try:
+        selected = select_installation(install_id)
+    except ValueError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    if selected is not None:
+        return selected
 
     if install_id is None:
         typer.echo("Error: No installations found", err=True)

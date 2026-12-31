@@ -1,5 +1,6 @@
 import copy
 import json
+import shutil
 
 import pytest
 
@@ -277,10 +278,45 @@ def test_default_skips_missing_kit_without_changing_exact_lookups(tmp_path, monk
     assert db.read_bytes() == original
 
 
+def test_incomplete_legacy_kit_cannot_win_selection(tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+
+    from portablemsvc import cli, registry_helpers
+
+    good, db, _ = recorded_install(tmp_path)
+    broken, _, _ = recorded_install(tmp_path / "legacy")
+    # 0.3.0 could record a compiler and activation scripts with no SDK payloads.
+    shutil.rmtree(broken / "Windows Kits")
+    record = json.loads(db.read_bytes())["existing"]
+    good_record = dict(record, msvc_toolset_version="14.43")
+    bad_record = dict(record, path=str(broken), msvc_toolset_version="14.44")
+    db.write_text(json.dumps({"old": bad_record, "working": good_record}))
+    before = db.read_bytes()
+    monkeypatch.setattr("portablemsvc.install_status.CONFIG_DIR", tmp_path)
+    registered = []
+    monkeypatch.setattr(
+        registry_helpers, "register_toolchain", lambda iid, root: registered.append(root)
+    )
+    runner = CliRunner()
+    assert runner.invoke(cli.app, ["get-path"]).stdout.strip() == str(good)
+    assert str(good) in runner.invoke(cli.app, ["get-activate", "--shell", "cmd"]).stdout
+    assert runner.invoke(cli.app, ["register"]).exit_code == 0
+    for command in ("get-path", "get-activate", "register"):
+        result = runner.invoke(cli.app, [command, "--id", "old"])
+        assert result.exit_code == 1
+        assert "windows.h" in result.stderr
+    assert registered == [good]
+    good.rename(tmp_path / "offline")
+    result = runner.invoke(cli.app, ["get-path"])
+    assert result.exit_code == 1 and result.stdout == ""
+    assert "windows.h" in result.stderr
+    assert db.read_bytes() == before
+
+
 def test_default_retries_if_winner_disappears_before_lock(tmp_path, monkeypatch):
     from typer.testing import CliRunner
 
-    from portablemsvc import cli
+    from portablemsvc import cli, install_status
 
     kept, db, _ = recorded_install(tmp_path)
     winner = tmp_path / "newer"
@@ -289,14 +325,14 @@ def test_default_retries_if_winner_disappears_before_lock(tmp_path, monkeypatch)
     installs["newer"] = dict(installs["existing"], path=str(winner), msvc_toolset_version="14.52")
     db.write_text(json.dumps(installs))
     monkeypatch.setattr("portablemsvc.install_status.CONFIG_DIR", tmp_path)
-    lock = cli.locked_record
+    lock = install_status.locked_record
 
     def vanish(iid, root):
         if root == winner:
             winner.rmdir()
         return lock(iid, root)
 
-    monkeypatch.setattr(cli, "locked_record", vanish)
+    monkeypatch.setattr(install_status, "locked_record", vanish)
     result = CliRunner().invoke(cli.app, ["get-path"])
     assert result.exit_code == 0 and result.stdout.strip() == str(kept)
     assert not winner.exists()
