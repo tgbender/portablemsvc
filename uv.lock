@@ -597,7 +597,7 @@ dependencies = [
     { name = "platformdirs" },
     { name = "plumbum" },
     { name = "psutil" },
-    { name = "python-msi" },
+    { name = "pymsi" },
     { name = "requests" },
     { name = "typer" },
     { name = "winregenv" },
@@ -620,7 +620,7 @@ requires-dist = [
     { name = "platformdirs", specifier = ">=4.3.8,<5.0.0" },
     { name = "plumbum", specifier = ">=1.9.0,<2.0.0" },
     { name = "psutil", specifier = ">=5.9.0" },
-    { name = "python-msi", specifier = ">=0.0.0b3,<0.1.0" },
+    { name = "pymsi", specifier = ">=0.0.0rc1,<0.1.0" },
     { name = "requests", specifier = ">=2.32.0,<3.0.0" },
     { name = "typer", specifier = ">=0.15.0,<1.0.0" },
     { name = "winregenv", specifier = ">=0.2.0,<0.3.0" },
@@ -681,6 +681,18 @@ wheels = [
 ]
 
 [[package]]
+name = "pymsi"
+version = "0.0.0rc1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "olefile" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/db/ad/0baa590f62c03dcbb2f0f85792d0b12eb8a4416f410731845f2f312e6982/pymsi-0.0.0rc1.tar.gz", hash = "sha256:8e1b82f2406dda3ac0ac2bf9fb9722190e898b0874240ec585c360f406259f5f", size = 301696, upload-time = "2026-07-26T19:19:02.034Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/17/ec/e943bb5eb371d148f9911cfcf8644d61240183a6647df1d27df58197aec1/pymsi-0.0.0rc1-py3-none-any.whl", hash = "sha256:b2d60a3bad11b522e359ca5aa7643c9c248877c833681b76a60a42b8bae2c37d", size = 74497, upload-time = "2026-07-26T19:19:00.684Z" },
+]
+
+[[package]]
 name = "pytest"
 version = "9.0.2"
 source = { registry = "https://pypi.org/simple" }
@@ -708,18 +720,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/68/14/eb014d26be205d38ad5ad20d9a80f7d201472e08167f0bb4361e251084a9/pytest_mock-3.15.1.tar.gz", hash = "sha256:1849a238f6f396da19762269de72cb1814ab44416fa73a8686deac10b0d87a0f", size = 34036, upload-time = "2025-09-16T16:37:27.081Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/5a/cc/06253936f4a7fa2e0f48dfe6d851d9c56df896a9ab09ac019d70b760619c/pytest_mock-3.15.1-py3-none-any.whl", hash = "sha256:0a25e2eb88fe5168d535041d09a4529a188176ae608a6d249ee65abc0949630d", size = 10095, upload-time = "2025-09-16T16:37:25.734Z" },
-]
-
-[[package]]
-name = "python-msi"
-version = "0.0.0b3"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "olefile" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/a8/17/587a55d90925f8fbeadfb995b1a1039a491f89ab143f80433f76170f1ac8/python_msi-0.0.0b3.tar.gz", hash = "sha256:6f3f2c132928b36c55bc8af053acc58ec36472a0d75953136aa884cc1bf170f0", size = 243131, upload-time = "2026-01-08T01:37:59.711Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/75/4e/71baedc1bf23439cb3bd59117b1975fee656a9bc89e59ac2574007c79f96/python_msi-0.0.0b3-py3-none-any.whl", hash = "sha256:ec3673f28737f2a3944100b199140ea27292aa548abda36cc97bce8b85c6a966", size = 49932, upload-time = "2026-01-08T01:37:58.465Z" },
 ]
 
 [[package]]

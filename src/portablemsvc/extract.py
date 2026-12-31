@@ -110,7 +110,7 @@ def _created_paths_around_extraction(
 
 
 class PyMsiExtractor:
-    """Pure-Python MSI extractor backed by python-msi/pymsi."""
+    """Extract MSI packages using pymsi."""
 
     def extract(self, msi_path: Path, destination: Path) -> set[Path]:
         logger.info(f"Extracting MSI with pymsi: {msi_path} → {destination}")
@@ -120,7 +120,7 @@ class PyMsiExtractor:
             from pymsi.msi import Msi
             from pymsi.package import Package
         except ImportError as exc:
-            raise MsiExtractionError("python-msi is not installed") from exc
+            raise MsiExtractionError(f"Could not import pymsi: {exc}") from exc
 
         def run_pymsi() -> None:
             shutil.copy2(msi_path, destination / msi_path.name)
