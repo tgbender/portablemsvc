@@ -1,5 +1,4 @@
 import logging
-import os
 import sys
 from pathlib import Path
 
@@ -313,6 +312,24 @@ def get_path(
     typer.echo(rec["path"])
 
 
+def _detect_shell() -> str:
+    """Find the nearest shell through console launchers and package managers."""
+    import psutil
+
+    try:
+        parent = psutil.Process().parent()
+        while parent is not None:
+            name = parent.name().lower().removesuffix(".exe")
+            if name in ("cmd", "xonsh"):
+                return name
+            if name in ("powershell", "pwsh", "powershell_ise"):
+                return "powershell"
+            parent = parent.parent()
+    except (psutil.Error, OSError):
+        pass
+    return "cmd"
+
+
 @app.command("get-activate")
 def get_activate(
     install_id: str | None = typer.Option(
@@ -328,27 +345,6 @@ def get_activate(
 
     # Suppress filelock logging to keep stdout clean
     logging.getLogger("filelock").setLevel(logging.WARNING)
-
-    def _detect_shell() -> str:
-        """Auto-detect the current shell."""
-        # PowerShell detection
-        if os.getenv("PSVERSIONTABLE") or os.getenv("PSMODULEPATH"):
-            return "powershell"
-        # Check parent process name
-        try:
-            import psutil
-
-            parent = psutil.Process().parent()
-            if parent:
-                parent_name = parent.name().lower()
-                if "pwsh" in parent_name or "powershell" in parent_name:
-                    return "powershell"
-                if "xonsh" in parent_name:
-                    return "xonsh"
-        except (ImportError, Exception):
-            pass
-        # Default to cmd on Windows
-        return "cmd"
 
     def _get_activate_command(install_root: Path, shell_type: str) -> str:
         """Generate the activation command for the given shell."""

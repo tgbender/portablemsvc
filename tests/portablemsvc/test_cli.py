@@ -1,6 +1,8 @@
 """Fast CLI tests using system install."""
 
 import json
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -325,9 +327,8 @@ def test_get_path_by_id(portablemsvc, system_install):
     assert path == str(system_install["install_path"])
 
 
-@pytest.mark.cli
-def test_get_path_prints_only_the_path(portablemsvc_isolated, isolated_data_dirs):
-    """The scripting interface works without an existing system installation."""
+@pytest.fixture
+def cli_kit(isolated_data_dirs):
     from test_install_identity import recorded_install
 
     from portablemsvc.install_status import STATUS_DB_FILENAME, save_installed_version
@@ -344,7 +345,43 @@ def test_get_path_prints_only_the_path(portablemsvc_isolated, isolated_data_dirs
         targets=["x64"],
         db_path=isolated_data_dirs["config"] / STATUS_DB_FILENAME,
     )
-    assert portablemsvc_isolated["get-path"]().splitlines() == [str(root.resolve())]
+    return root.resolve()
+
+
+@pytest.mark.cli
+def test_get_path_prints_only_the_path(portablemsvc_isolated, cli_kit):
+    """The scripting interface works without an existing system installation."""
+    assert portablemsvc_isolated["get-path"]().splitlines() == [str(cli_kit)]
+
+
+@pytest.mark.cli
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        (["cmd.exe", "/d", "/c", "portablemsvc.exe get-activate"], '"{}\\activate.cmd"'),
+        (
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "portablemsvc.exe get-activate",
+            ],
+            '& "{}\\activate.ps1"',
+        ),
+    ],
+)
+def test_get_activate_detects_calling_shell(
+    portablemsvc_exe, isolated_data_dirs, cli_kit, command, expected
+):
+    env = {**os.environ, **isolated_data_dirs["env"]}
+    env["PATH"] = str(portablemsvc_exe.parent) + os.pathsep + env["PATH"]
+    # Windows can set this at machine scope, including for cmd.exe.
+    env["PSMODULEPATH"] = str(cli_kit / "Modules")
+    result = subprocess.run(
+        command, env=env, capture_output=True, text=True, timeout=20, check=True
+    )
+    assert result.stdout.strip() == expected.format(cli_kit)
 
 
 @pytest.mark.cli

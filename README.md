@@ -96,6 +96,7 @@ Microsoft's terms allow it.
 - `unregister` - Unregister toolchain from HKCU\Environment
 - `install-from-lockfile` - Reproducible install from a lockfile
 - `get-path` - Get install path for build scripts
+- `get-activate` - Print the activation command for the calling shell
 
 #### Search Available Versions
 
@@ -252,7 +253,11 @@ For registrations made by 0.3.0, unregister while the original kit is available.
    portablemsvc register
    ```
 
-3. **Activate** the environment (choose one):
+3. **Activate** the environment in the current shell. Run
+   `portablemsvc get-activate` and execute the command it prints. In xonsh,
+   use `source` with the returned path. Use `--shell cmd`, `--shell powershell`,
+   or `--shell xonsh` to override detection. From the kit directory, you can
+   also run the activation script directly.
 
    **Command Prompt:**
 
