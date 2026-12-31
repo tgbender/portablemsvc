@@ -256,18 +256,6 @@ def _extract_zip_file(
     return extracted
 
 
-def _extract_msi_file(msi_path: Path, destination: Path) -> set[Path]:
-    """
-    Extract an MSI file with the original msiexec /a path.
-
-    This is intentionally kept as a direct legacy helper so callers can still
-    exercise the old behavior explicitly. The package flow uses
-    default_msi_extractor(), which tries pymsi first and falls back to this
-    implementation.
-    """
-    return MsiexecMsiExtractor().extract(msi_path, destination)
-
-
 def extract_package_files(
     files_map: dict[str, Path],
     output_dir: Path,

@@ -187,60 +187,6 @@ def save_installed_version(
             lock.release()
 
 
-def is_version_installed(
-    msvc_toolset_version: str | None,
-    sdk_build_number: str | None,
-    host: str,
-    targets: list[str],
-    db_path: Path | None = None,
-) -> str | None:
-    """
-    Check if a specific version is already installed.
-
-    Args:
-        msvc_version: MSVC version (None for any)
-        sdk_manifest_version: SDK manifest version (e.g., "26100") (None for any)
-        host: Host architecture
-        targets: List of target architectures
-        db_path: Path to the database file (default: CONFIG_DIR/installed.json)
-
-    Returns:
-        Installation ID if installed, None otherwise
-    """
-    installations = get_installed_versions(db_path)
-
-    for install_id, details in installations.items():
-        # Check if path exists
-        if not Path(details["path"]).exists():
-            continue
-
-        # Check version match
-        if (
-            msvc_toolset_version is not None
-            and details.get("msvc_toolset_version") != msvc_toolset_version
-        ):
-            continue
-
-        # Check SDK build number match
-        if sdk_build_number is not None:
-            stored_build = details.get("sdk_build_number")
-            if stored_build != sdk_build_number:
-                continue
-
-        # Check host match
-        if details["host"] != host:
-            continue
-
-        # Check targets match (all requested targets must be in installed targets)
-        if not set(targets).issubset(set(details["targets"])):
-            continue
-
-        # All checks passed
-        return install_id
-
-    return None
-
-
 def destination_lock(root: Path) -> FileLock:
     """Use a stable sibling lock across renames without extending the kit name."""
     root = root.resolve()

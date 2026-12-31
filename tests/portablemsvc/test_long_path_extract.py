@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from portablemsvc.config import CACHE_DIR
-from portablemsvc.extract import MsiExtractionError, _extract_msi_file
+from portablemsvc.extract import MsiexecMsiExtractor, MsiExtractionError
 from portablemsvc.parse_msi import get_msi_cab_files
 
 # Constants
@@ -178,7 +178,7 @@ def test_msi_extract_short_path_succeeds(msi_setup: dict, tmp_path: Path):
     assert actual_len <= max_target, f"Path too long: {actual_len} > {max_target}"
 
     # Should succeed
-    new_files = _extract_msi_file(msi_dest, target_path)
+    new_files = MsiexecMsiExtractor().extract(msi_dest, target_path)
     assert len(new_files) > 0
 
 
@@ -240,7 +240,7 @@ def test_msi_extract_long_path_fails(msi_setup: dict, tmp_path: Path):
 
     # Should fail with MsiExtractionError
     with pytest.raises(MsiExtractionError) as exc_info:
-        _extract_msi_file(msi_dest, target_path)
+        MsiexecMsiExtractor().extract(msi_dest, target_path)
 
     error_msg = str(exc_info.value)
     assert "path length" in error_msg.lower() or "260" in error_msg

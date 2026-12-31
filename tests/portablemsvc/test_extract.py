@@ -10,7 +10,6 @@ from portablemsvc.config import CACHE_DIR
 from portablemsvc.extract import (
     MsiexecMsiExtractor,
     PyMsiExtractor,
-    _extract_msi_file,
     _extract_zip_file,
     _safe_artifact_name,
     _safe_destination_path,
@@ -102,13 +101,13 @@ def test_extract_package_files_with_msiexec_real_cached_msi(
     _assert_real_sdk_extract(output_dir)
 
 
-def test_extract_msi_file_preserves_msiexec_path(
+def test_msiexec_extracts_sdk_from_staged_files(
     cached_sdk_msi_payloads: dict[str, Path],
     tmp_path: Path,
 ):
     work_dir = tmp_path / "work"
     work_dir.mkdir()
-    output_dir = tmp_path / "legacy"
+    output_dir = tmp_path / "direct"
     msi_path: Path | None = None
 
     for name, source in cached_sdk_msi_payloads.items():
@@ -119,7 +118,7 @@ def test_extract_msi_file_preserves_msiexec_path(
 
     assert msi_path is not None
 
-    _extract_msi_file(msi_path, output_dir)
+    MsiexecMsiExtractor().extract(msi_path, output_dir)
 
     _assert_real_sdk_extract(output_dir)
 
