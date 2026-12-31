@@ -298,6 +298,8 @@ def _resolve_packages(
         msvc_versions = _find_msvc_versions(packages)
         msvc_version = _validate_manifest_ver(msvc_versions, msvc_version)
         selected_msvc = _select_msvc_version(msvc_versions, msvc_version)
+        msvc_packages = get_msvc_packages(selected_msvc["package_version"], host, targets)
+
     selected_sdk = _select_sdk_version(sdk_versions, sdk_version)
 
     # Get package lists
@@ -315,7 +317,6 @@ def _resolve_packages(
         _require_target_support(
             packages, selected_msvc["package_version"], selected_sdk, host, targets
         )
-        msvc_packages = get_msvc_packages(selected_msvc["package_version"], host, targets)
         msvc_packages = resolve_redist_packages(
             packages, msvc_packages, selected_msvc["package_version"], targets
         )

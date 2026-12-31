@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from filelock import FileLock
+from filelock import BaseFileLock, FileLock
 
 from ._json import _atomic_write_json
 from .config import ALL_HOSTS, ALL_TARGETS, CONFIG_DIR
@@ -187,7 +187,7 @@ def save_installed_version(
             lock.release()
 
 
-def destination_lock(root: Path) -> FileLock:
+def destination_lock(root: Path) -> BaseFileLock:
     """Use a stable sibling lock across renames without extending the kit name."""
     root = root.resolve()
     key = hashlib.sha256(os.fsencode(os.path.normcase(root.name))).hexdigest()[:16]

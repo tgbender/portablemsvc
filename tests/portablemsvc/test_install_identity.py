@@ -62,7 +62,9 @@ def recorded_install(tmp_path):
 
 def test_legacy_lock_reuse_requires_exact_payloads(tmp_path):
     _, db, files = recorded_install(tmp_path)
-    assert find_matching_install(files, "x64", ["x64"], db_path=db)[0] == "existing"
+    match = find_matching_install(files, "x64", ["x64"], db_path=db)
+    assert match is not None
+    assert match[0] == "existing"
     files["sdk.cab"] = "d" * 64
     assert find_matching_install(files, "x64", ["x64"], db_path=db) is None
 
@@ -70,12 +72,11 @@ def test_legacy_lock_reuse_requires_exact_payloads(tmp_path):
 def test_servicing_cab_change_prevents_normal_reuse(tmp_path):
     _, db, files = recorded_install(tmp_path)
     primary = {n: h for n, h in files.items() if not n.endswith(".cab")}
-    assert (
-        find_matching_install(
-            primary, "x64", ["x64"], cab_hashes={"sdk.cab": "c" * 64}, db_path=db
-        )[0]
-        == "existing"
+    match = find_matching_install(
+        primary, "x64", ["x64"], cab_hashes={"sdk.cab": "c" * 64}, db_path=db
     )
+    assert match is not None
+    assert match[0] == "existing"
     assert (
         find_matching_install(primary, "x64", ["x64"], cab_hashes={"sdk.cab": "d" * 64}, db_path=db)
         is None
