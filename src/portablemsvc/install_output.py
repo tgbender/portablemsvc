@@ -23,7 +23,7 @@ from .install_status import (
     installation_key,
     local_install_id,
 )
-from .lockfile import Lockfile
+from .lockfile import READABLE_VERSIONS, Lockfile
 
 logger = logging.getLogger(__name__)
 
@@ -66,7 +66,7 @@ def _looks_like_portablemsvc_output(path: Path) -> bool:
         return False
     try:
         data = json.loads((path / "portablemsvc.lock").read_bytes())
-        if not isinstance(data, dict) or data.get("lockfile_version") != "1.0":
+        if not isinstance(data, dict) or data.get("lockfile_version") not in READABLE_VERSIONS:
             return False
         install_id = local_install_id(path, data)
         if not install_id:

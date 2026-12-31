@@ -330,7 +330,8 @@ rem In CI, install the pinned packages.
 portablemsvc install-from-lockfile portablemsvc.lock --accept-license
 ```
 
-Older v1 locks still work. To replace a lock that contains local paths, replay
+New installations write v2 locks. Use a v2-capable PortableMSVC in CI. This
+version also reads v1 locks. To replace a lock that contains local paths, replay
 it into a fresh directory and copy the newly generated lock back to your
 repository. Replay leaves the source file intact.
 

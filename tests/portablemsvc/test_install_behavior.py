@@ -56,7 +56,11 @@ def test_replay_keeps_portable_lock_and_local_activation(
     for install in (normal_test_install, lockfile_test_install):
         root = install["install_path"]
         pin = json.loads(install["lockfile"].read_bytes())
-        assert not {"install_id", "env_spec", "created_at"} & pin.keys()
+        assert pin["lockfile_version"] == "2.0"
+        assert (
+            not {"install_id", "env_spec", "created_at", "removed_files", "extraction_sequence"}
+            & pin.keys()
+        )
         assert pin["resolved"]["msvc"]["vctools_version"]
         assert all("downloaded_path" not in entry for entry in pin["files"])
         assert Path(json.loads((root / "env.json").read_bytes())["CC"]).is_relative_to(root)

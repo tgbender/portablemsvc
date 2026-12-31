@@ -70,7 +70,7 @@ def test_invalid_lockfile_fails_before_download_or_output_creation(
     source, output, db = installation
     data = json.loads(source.read_text())
     if problem == "schema":
-        data["lockfile_version"] = "2.0"
+        data["lockfile_version"] = "99.0"
     elif problem == "version":
         data["resolved"]["msvc"]["package_version"] = "../outside"
     elif problem == "path":
@@ -570,13 +570,17 @@ def test_catalog_and_replay_write_the_same_portable_pin(installation, monkeypatc
         pins.append(output / "portablemsvc.lock")
         assert not result["already_installed"]
         data = json.loads(pins[-1].read_bytes())
+        assert data["lockfile_version"] == "2.0"
         assert "downloaded_path" not in data["files"][0]
         assert data["files"][0]["sha256"] == sha
         assert data["files"][0]["url"] == "https://example.test/tool.vsix"
         assert data["resolved"]["sdk"]["manifest_version"] == "10.0.26100.5"
         assert data["sources"]["vs_manifest"]["channel_declared_sha256"] == "3" * 64
         assert data["vs_version"] == 2026 and data["preview_tools"] is False
-        assert not {"env_spec", "install_id", "created_at"} & data.keys()
+        assert (
+            not {"env_spec", "install_id", "created_at", "removed_files", "extraction_sequence"}
+            & data.keys()
+        )
         assert source.parent.name not in str(data)
         env = json.loads((output / "env.json").read_bytes())
         assert Path(env["CC"]).is_relative_to(output)
@@ -598,6 +602,7 @@ def test_replay_strips_old_machine_metadata_and_preserves_the_input(installation
     old = json.loads(source.read_bytes())
     machine = "C:/Users/example-user/cache"
     old.update(
+        lockfile_version="1.0",
         install_id="other-machine-id",
         created_at="2020-01-01",
         env_spec={"CC": machine + "/cl.exe"},
@@ -619,6 +624,7 @@ def test_replay_strips_old_machine_metadata_and_preserves_the_input(installation
         lockfile_path=source, output_dir=output, accept_license=True
     )
     current = json.loads((output / "portablemsvc.lock").read_bytes())
+    assert current["lockfile_version"] == "2.0"
     assert "example-user" not in str(current)
     assert "example-user" not in (output / ".portablemsvc-install").read_text()
     assert "other-machine-id" not in str(current)
@@ -639,6 +645,7 @@ def test_reuse_upgrades_only_an_owned_legacy_copy(installation):
     pin = output / "portablemsvc.lock"
     marker = output / ".portablemsvc-install"
     old = json.loads(pin.read_bytes())
+    old["lockfile_version"] = "1.0"
     old["install_id"] = first["install_id"]
     old["files"][0]["downloaded_path"] = str(source.parent / "fixture.vsix")
     old["env_spec"] = {"CC": str(output / "local")}
@@ -657,6 +664,7 @@ def test_reuse_upgrades_only_an_owned_legacy_copy(installation):
     assert again["already_installed"] and again["install_id"] == first["install_id"]
     assert source.read_bytes() == source_bytes
     assert db.read_bytes() == database_bytes
+    assert json.loads(pin.read_bytes())["lockfile_version"] == "2.0"
     assert "downloaded_path" not in json.loads(pin.read_bytes())["files"][0]
     assert "env_spec" not in json.loads(pin.read_bytes())
     assert json.loads(marker.read_bytes())["install_id"] == first["install_id"]

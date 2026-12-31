@@ -10,6 +10,9 @@ from typing import Any
 from ._json import _atomic_write_json
 from .config import ALL_HOSTS, ALL_TARGETS
 
+LOCKFILE_VERSION = "2.0"
+READABLE_VERSIONS = ("1.0", LOCKFILE_VERSION)
+
 
 def _fields(record: dict[str, Any] | None, *names: str) -> dict[str, Any]:
     """Copy known fields in schema order. Never pass through diagnostic extensions."""
@@ -41,7 +44,7 @@ class Lockfile:
         sdk_version: str | None = None,
     ):
         self.data: dict[str, Any] = {
-            "lockfile_version": "1.0",
+            "lockfile_version": LOCKFILE_VERSION,
             "channel": channel,
             "host": host,
             "targets": targets,
@@ -58,11 +61,8 @@ class Lockfile:
                 "vs_manifest": None,
             },
             "files": [],
-            "extraction_sequence": [],
-            "removed_files": [],
         }
         self.downloaded_paths: dict[str, Path] = {}
-        self._extraction_order = 0
 
     def set_source_manifests(
         self,
@@ -149,24 +149,10 @@ class Lockfile:
         self.downloaded_paths[filename] = cache_path
 
     def add_file_extraction(self, filename: str, extracted_path: Path) -> None:
-        """Record that a file extracted to specific paths with order."""
+        """Retain relative extraction paths for in-memory diagnostics only."""
         entry = self.get_file_entry(filename)
         if entry:
             entry.setdefault("extracted_paths", []).append(str(extracted_path))
-            # Track extraction sequence if not already recorded for this file
-            if filename not in [s["filename"] for s in self.data["extraction_sequence"]]:
-                self._extraction_order += 1
-                self.data["extraction_sequence"].append(
-                    {
-                        "order": self._extraction_order,
-                        "filename": filename,
-                        "file_id": entry.get("id", filename),
-                    }
-                )
-
-    def add_removed_file(self, path: Path) -> None:
-        """Record a file or directory that was removed during cleanup."""
-        self.data["removed_files"].append(str(path))
 
     def set_tool_versions(self, tool_versions: dict[str, str]) -> None:
         """Record the versions of installed tools (cl.exe, lib.exe, etc.)."""
@@ -177,11 +163,12 @@ class Lockfile:
         self.data["resolved"]["msvc"]["vctools_version"] = vctools_version
 
     def to_dict(self) -> dict[str, Any]:
-        """Project both new and legacy v1 data onto the portable replay fields."""
+        """Emit a portable v2 pin, including when the input was a v1 lock."""
         data = self.data
-        pin = _fields(
-            data, "lockfile_version", "channel", "host", "targets", "vs_version", "preview_tools"
-        )
+        pin = {
+            "lockfile_version": LOCKFILE_VERSION,
+            **_fields(data, "channel", "host", "targets", "vs_version", "preview_tools"),
+        }
         if "requested" in data:
             pin["requested"] = _fields(data["requested"], "msvc_version", "sdk_version")
         resolved = data["resolved"]
@@ -214,8 +201,6 @@ class Lockfile:
             _fields(f, "id", "filename", "url", "sha256", "type", "package_ref", "parent")
             for f in data["files"]
         ]
-        # The v1.0 client appends cleanup diagnostics to this list during replay.
-        pin["removed_files"] = []
         return pin
 
     def write(self, path: Path) -> None:
@@ -227,8 +212,8 @@ class Lockfile:
         """Load a lockfile from disk."""
         instance = cls.__new__(cls)
         data = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(data, dict) or data.get("lockfile_version") != "1.0":
-            raise ValueError("Unsupported or missing lockfile_version; expected 1.0")
+        if not isinstance(data, dict) or data.get("lockfile_version") not in READABLE_VERSIONS:
+            raise ValueError("Unsupported or missing lockfile_version; expected 1.0 or 2.0")
         if data.get("host") not in ALL_HOSTS or not isinstance(data.get("targets"), list):
             raise ValueError("Invalid lockfile host/targets")
         if not data["targets"] or any(t not in ALL_TARGETS for t in data["targets"]):
@@ -268,19 +253,10 @@ class Lockfile:
             if name.lower() in seen and seen[name.lower()] != sha.lower():
                 raise ValueError(f"Conflicting lockfile artifact filename: {name}")
             seen[name.lower()] = sha.lower()
-        if not isinstance(data.setdefault("removed_files", []), list):
-            raise ValueError("Invalid removed_files list")
-        sequence = data.setdefault("extraction_sequence", [])
-        if not isinstance(sequence, list) or any(
-            not isinstance(item, dict) or not isinstance(item.get("order"), int)
-            for item in sequence
-        ):
-            raise ValueError("Invalid extraction_sequence list")
         instance.downloaded_paths = {}
         for entry in data["files"]:
             cached = entry.pop("downloaded_path", None)
             if isinstance(cached, str) and cached:
                 instance.set_file_downloaded(entry["filename"], Path(cached))
         instance.data = data
-        instance._extraction_order = max((item["order"] for item in sequence), default=0)
         return instance

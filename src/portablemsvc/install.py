@@ -72,7 +72,6 @@ def _cleanup_unnecessary_files(
     sdk_version: str,
     host: str,
     targets: list[str],
-    lockfile: Optional["Lockfile"] = None,
 ):
     """
     Remove unnecessary files and directories from the extracted components.
@@ -89,28 +88,20 @@ def _cleanup_unnecessary_files(
     # Remove common unnecessary directories
     for dir_path in CLEANUP_DIRS["common"]:
         full_path = output_dir / dir_path
-        if full_path.exists() and lockfile is not None:
-            lockfile.add_removed_file(full_path.relative_to(output_dir))
         shutil.rmtree(full_path, ignore_errors=True)
 
     # Remove MSVC-specific unnecessary directories
     msvc_base = output_dir / "VC/Tools/MSVC" / msvc_version
     for dir_path in CLEANUP_DIRS["msvc"]:
         full_path = msvc_base / dir_path
-        if full_path.exists() and lockfile is not None:
-            lockfile.add_removed_file(full_path.relative_to(output_dir))
         shutil.rmtree(full_path, ignore_errors=True)
 
     # Remove unnecessary target-specific libraries
     for target in targets:
         for subdir in CLEANUP_DIRS["lib_subdirs"]:
             full_path = msvc_base / "lib" / target / subdir
-            if full_path.exists() and lockfile is not None:
-                lockfile.add_removed_file(full_path.relative_to(output_dir))
             shutil.rmtree(full_path, ignore_errors=True)
         full_path = msvc_base / f"bin/Host{host}" / target / "onecore"
-        if full_path.exists() and lockfile is not None:
-            lockfile.add_removed_file(full_path.relative_to(output_dir))
         shutil.rmtree(full_path, ignore_errors=True)
 
     # Remove unnecessary SDK files
@@ -118,8 +109,6 @@ def _cleanup_unnecessary_files(
     for dir_pattern in CLEANUP_DIRS["sdk"]:
         dir_path = dir_pattern.format(sdk_version=sdk_version)
         full_path = sdk_base / dir_path
-        if full_path.exists() and lockfile is not None:
-            lockfile.add_removed_file(full_path.relative_to(output_dir))
         shutil.rmtree(full_path, ignore_errors=True)
 
     # Remove architectures not in targets
@@ -128,21 +117,13 @@ def _cleanup_unnecessary_files(
     for arch in ALL_TARGETS:
         if arch not in targets:
             full_path = sdk_base / "Lib" / sdk_version / "ucrt" / arch
-            if full_path.exists() and lockfile is not None:
-                lockfile.add_removed_file(full_path.relative_to(output_dir))
             shutil.rmtree(full_path, ignore_errors=True)
             full_path = sdk_base / "Lib" / sdk_version / "um" / arch
-            if full_path.exists() and lockfile is not None:
-                lockfile.add_removed_file(full_path.relative_to(output_dir))
             shutil.rmtree(full_path, ignore_errors=True)
         if arch != host:
             full_path = msvc_base / f"bin/Host{arch}"
-            if full_path.exists() and lockfile is not None:
-                lockfile.add_removed_file(full_path.relative_to(output_dir))
             shutil.rmtree(full_path, ignore_errors=True)
             full_path = sdk_base / "bin" / sdk_version / arch
-            if full_path.exists() and lockfile is not None:
-                lockfile.add_removed_file(full_path.relative_to(output_dir))
             shutil.rmtree(full_path, ignore_errors=True)
 
     # Remove telemetry artifacts (exe + DLL)
@@ -150,8 +131,6 @@ def _cleanup_unnecessary_files(
         bin_dir = msvc_base / f"bin/Host{host}" / target
         for filename in ["vctip.exe", "Microsoft.VisualStudio.Telemetry.dll"]:
             file_path = bin_dir / filename
-            if file_path.exists() and lockfile is not None:
-                lockfile.add_removed_file(file_path.relative_to(output_dir))
             file_path.unlink(missing_ok=True)
 
 
@@ -331,7 +310,7 @@ def install_msvc_components(
     # Perform installation steps
     _setup_debug_crt(output_dir, actual_vctools, host, targets)
     _setup_msdia140(output_dir, actual_vctools, host, targets)
-    _cleanup_unnecessary_files(output_dir, actual_vctools, sdk_version, host, targets, lockfile)
+    _cleanup_unnecessary_files(output_dir, actual_vctools, sdk_version, host, targets)
     validate_telemetry_removed(output_dir, actual_vctools, host, targets)
     validate_install_layout(output_dir, actual_vctools, sdk_version, host, targets)
     _create_setup_batch_files(output_dir, actual_vctools, sdk_version, host, targets)
