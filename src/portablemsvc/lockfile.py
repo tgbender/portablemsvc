@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
@@ -12,8 +11,25 @@ from ._json import _atomic_write_json
 from .config import ALL_HOSTS, ALL_TARGETS
 
 
+def _fields(record: dict[str, Any] | None, *names: str) -> dict[str, Any]:
+    """Copy known fields in schema order. Never pass through diagnostic extensions."""
+    if not isinstance(record, dict):
+        return {}
+    result = {}
+    for name in names:
+        if name not in record:
+            continue
+        value = record[name]
+        if name != "targets" and not isinstance(value, (str, int, type(None))):
+            continue
+        if isinstance(value, str) and PureWindowsPath(value).anchor:
+            continue
+        result[name] = value
+    return result
+
+
 class Lockfile:
-    """Tracks all artifacts needed for a reproducible MSVC installation."""
+    """Build or load a v1 kit. Only to_dict() and write() define portable output."""
 
     def __init__(
         self,
@@ -26,7 +42,6 @@ class Lockfile:
     ):
         self.data: dict[str, Any] = {
             "lockfile_version": "1.0",
-            "created_at": datetime.now(timezone.utc).isoformat(),
             "channel": channel,
             "host": host,
             "targets": targets,
@@ -46,6 +61,7 @@ class Lockfile:
             "extraction_sequence": [],
             "removed_files": [],
         }
+        self.downloaded_paths: dict[str, Path] = {}
         self._extraction_order = 0
 
     def set_source_manifests(
@@ -117,8 +133,6 @@ class Lockfile:
             "type": file_type,
             "package_ref": package_ref,
             "parent": parent,
-            "downloaded_path": None,
-            "extracted_paths": [],
         }
         self.data["files"].append(entry)
         return entry
@@ -131,16 +145,14 @@ class Lockfile:
         return None
 
     def set_file_downloaded(self, filename: str, cache_path: Path) -> None:
-        """Record that a file was downloaded to a specific cache path."""
-        entry = self.get_file_entry(filename)
-        if entry:
-            entry["downloaded_path"] = str(cache_path)
+        """Keep download locations separate from portable package records."""
+        self.downloaded_paths[filename] = cache_path
 
     def add_file_extraction(self, filename: str, extracted_path: Path) -> None:
         """Record that a file extracted to specific paths with order."""
         entry = self.get_file_entry(filename)
         if entry:
-            entry["extracted_paths"].append(str(extracted_path))
+            entry.setdefault("extracted_paths", []).append(str(extracted_path))
             # Track extraction sequence if not already recorded for this file
             if filename not in [s["filename"] for s in self.data["extraction_sequence"]]:
                 self._extraction_order += 1
@@ -156,71 +168,6 @@ class Lockfile:
         """Record a file or directory that was removed during cleanup."""
         self.data["removed_files"].append(str(path))
 
-    def set_env_spec(self, spec: dict[str, Any], install_root: Path | None = None) -> None:
-        """Record the environment specification with portable paths.
-
-        Args:
-            spec: The env spec dict (may contain absolute paths)
-            install_root: The installation root directory (to make paths portable)
-        """
-        import copy
-
-        portable_spec = copy.deepcopy(spec)
-
-        if install_root is not None:
-            # Get user profile path for substitution
-            home = Path.home()
-            home_str = str(home)
-            root_str = str(install_root.resolve())
-
-            def make_portable(path_str: str) -> str:
-                """Convert path to portable format.
-
-                Priority:
-                1. If under install_root, make relative (for portability)
-                2. If under home directory, use %USERPROFILE%
-                3. Otherwise keep as-is (absolute path elsewhere)
-                """
-                if not isinstance(path_str, str):
-                    return path_str
-                # Check install_root first since it is typically under home.
-                if path_str.startswith(root_str):
-                    rel = path_str[len(root_str) :]
-                    if rel.startswith("\\") or rel.startswith("/"):
-                        rel = rel[1:]
-                    return rel if rel else "."
-                # If path starts with home directory, use %USERPROFILE%
-                if path_str.startswith(home_str):
-                    rel = path_str[len(home_str) :]
-                    if rel.startswith("\\") or rel.startswith("/"):
-                        rel = rel[1:]
-                    return f"%USERPROFILE%\\{rel}" if rel else "%USERPROFILE%"
-                # Otherwise keep as-is (absolute path elsewhere)
-                return path_str
-
-            # Convert scalar path fields
-            for key in [
-                "CC",
-                "CXX",
-                "AR",
-                "VCINSTALLDIR",
-                "VCToolsInstallDir",
-                "WindowsSDKDir",
-            ]:
-                if key in portable_spec:
-                    portable_spec[key] = make_portable(portable_spec[key])
-
-            # Convert list path fields
-            for key in ["PATH", "INCLUDE", "LIB", "LIBPATH"]:
-                if key in portable_spec and isinstance(portable_spec[key], list):
-                    portable_spec[key] = [make_portable(p) for p in portable_spec[key]]
-
-        self.data["env_spec"] = portable_spec
-
-    def set_install_id(self, install_id: str) -> None:
-        """Record the installation ID."""
-        self.data["install_id"] = install_id
-
     def set_tool_versions(self, tool_versions: dict[str, str]) -> None:
         """Record the versions of installed tools (cl.exe, lib.exe, etc.)."""
         self.data["tool_versions"] = tool_versions
@@ -230,64 +177,50 @@ class Lockfile:
         self.data["resolved"]["msvc"]["vctools_version"] = vctools_version
 
     def to_dict(self) -> dict[str, Any]:
-        """Return the lockfile as a dictionary."""
-        return self.data
-
-    def get_absolute_env_spec(self, install_root: Path) -> dict[str, Any]:
-        """Generate absolute env_spec from portable paths.
-
-        Expands %USERPROFILE% and relative paths to absolute.
-
-        Args:
-            install_root: The installation root directory
-
-        Returns:
-            env_spec dict with absolute paths
-        """
-        import copy
-
-        portable_spec = self.data.get("env_spec", {})
-        if not portable_spec:
-            return {}
-
-        abs_spec = copy.deepcopy(portable_spec)
-        root = install_root.resolve()
-        home = Path.home()
-
-        def expand_path(path_str: str) -> str:
-            """Expand %USERPROFILE% and relative paths."""
-            if not isinstance(path_str, str):
-                return path_str
-            # Expand %USERPROFILE%
-            if "%USERPROFILE%" in path_str:
-                path_str = path_str.replace("%USERPROFILE%", str(home))
-            # If relative, join with install_root
-            if not Path(path_str).is_absolute():
-                path_str = str(root / path_str)
-            return path_str
-
-        # Convert scalar path fields
-        for key in [
-            "CC",
-            "CXX",
-            "AR",
-            "VCINSTALLDIR",
-            "VCToolsInstallDir",
-            "WindowsSDKDir",
-        ]:
-            if key in abs_spec:
-                abs_spec[key] = expand_path(abs_spec[key])
-
-        # Convert list path fields
-        for key in ["PATH", "INCLUDE", "LIB", "LIBPATH"]:
-            if key in abs_spec and isinstance(abs_spec[key], list):
-                abs_spec[key] = [expand_path(p) for p in abs_spec[key]]
-
-        return abs_spec
+        """Project both new and legacy v1 data onto the portable replay fields."""
+        data = self.data
+        pin = _fields(
+            data, "lockfile_version", "channel", "host", "targets", "vs_version", "preview_tools"
+        )
+        if "requested" in data:
+            pin["requested"] = _fields(data["requested"], "msvc_version", "sdk_version")
+        resolved = data["resolved"]
+        pin["resolved"] = {
+            "msvc": _fields(
+                resolved["msvc"],
+                "toolset_version",
+                "package_version",
+                "vctools_version",
+                "package_id",
+                "manifest_version",
+            ),
+            "sdk": _fields(
+                resolved["sdk"], "build_number", "version", "package_id", "manifest_version"
+            ),
+        }
+        if isinstance(data.get("sources"), dict):
+            pin["sources"] = {
+                key: _fields(
+                    source, "url", "sha256", "channel_declared_sha256", "downloaded_sha256"
+                )
+                for key in ("channel_manifest", "vs_manifest")
+                if (source := data["sources"].get(key)) is not None
+            }
+        if "tool_versions" in data:
+            pin["tool_versions"] = _fields(
+                data["tool_versions"], "cl.exe", "lib.exe", "link.exe", "nmake.exe"
+            )
+        pin["files"] = [
+            _fields(f, "id", "filename", "url", "sha256", "type", "package_ref", "parent")
+            for f in data["files"]
+        ]
+        # The v1.0 client appends cleanup diagnostics to this list during replay.
+        pin["removed_files"] = []
+        return pin
 
     def write(self, path: Path) -> None:
-        """Write the lockfile to disk."""
-        _atomic_write_json(path, self.data)
+        """Write only portable data, even when replaying a machine-specific v1 lock."""
+        _atomic_write_json(path, self.to_dict())
 
     @classmethod
     def load(cls, path: Path) -> Lockfile:
@@ -343,6 +276,11 @@ class Lockfile:
             for item in sequence
         ):
             raise ValueError("Invalid extraction_sequence list")
+        instance.downloaded_paths = {}
+        for entry in data["files"]:
+            cached = entry.pop("downloaded_path", None)
+            if isinstance(cached, str) and cached:
+                instance.set_file_downloaded(entry["filename"], Path(cached))
         instance.data = data
         instance._extraction_order = max((item["order"] for item in sequence), default=0)
         return instance

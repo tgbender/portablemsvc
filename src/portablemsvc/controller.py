@@ -149,6 +149,9 @@ def install_msvc(
             targets,
             cab_hashes=cab_hashes,
             output_dir=output_dir,
+            on_reuse=lambda root, pin: install_output.refresh_reused_lock(
+                root, pin, export=lockfile_path
+            ),
         )
         if match:
             existing_id, inst = match
@@ -182,7 +185,6 @@ def install_msvc(
         lockfile,
         msi_extractor=msi_extractor,
         lockfile_path=lockfile_path,
-        record_extraction=True,
     )
 
 
@@ -216,6 +218,9 @@ def install_from_lockfile(
         host,
         targets,
         output_dir=output_dir,
+        on_reuse=lambda root, pin: install_output.refresh_reused_lock(
+            root, pin, source=lockfile_path
+        ),
     )
     if match:
         existing_id, inst = match
@@ -254,7 +259,6 @@ def _complete_install(
     *,
     msi_extractor: MsiExtractor | None = None,
     lockfile_path: Path | None = None,
-    record_extraction: bool = False,
 ) -> dict[str, Any]:
     resolved = lockfile.to_dict()["resolved"]
     with (
@@ -264,7 +268,6 @@ def _complete_install(
         extract_into_stage(
             files_map,
             stage,
-            lockfile=lockfile if record_extraction else None,
             msi_extractor=msi_extractor,
         )
         existing_id = _install_id_for_output(output_dir)
@@ -292,10 +295,8 @@ def _complete_install(
             write_dir=stage,
         )
         _write_activation_scripts(stage, spec)
-        lockfile.set_env_spec(spec, output_dir)
-        lockfile.set_install_id(result["install_id"])
         lockfile.write(stage / "portablemsvc.lock")
-        (stage / install_output.INSTALL_MARKER).write_text(result["install_id"], encoding="utf-8")
+        install_output.write_install_metadata(stage, result["install_id"], lockfile, files_map)
         with (
             install_output.preserve_external_lockfile(lockfile_path, output_dir) as lockfile_path,
             install_output.publish_directory(stage, output_dir),

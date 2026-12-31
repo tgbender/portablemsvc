@@ -315,15 +315,24 @@ The `env.json` file contains all environment variables needed for building:
 
 ## CI/CD Usage
 
-For reproducible builds in CI, use a lockfile:
+Commit only the generated `portablemsvc.lock` for reproducible builds. It
+records the host, ordered targets, tool versions, source manifests, package
+URLs and SHA-256 hashes. The installation ID and download paths stay in
+`.portablemsvc-install`. Activation paths stay in `env.json` and the local
+scripts. Keep the rest of the kit out of version control.
 
 ```bat
-# Install and generate lockfile (commit this to your repo)
+rem Generate a portable lock, then copy it to the repository root.
 portablemsvc install --accept-license --output .\msvc
+copy .\msvc\portablemsvc.lock .\portablemsvc.lock
 
-# In CI, install from the lockfile for reproducible package selection
+rem In CI, install the pinned packages.
 portablemsvc install-from-lockfile portablemsvc.lock --accept-license
 ```
+
+Older v1 locks still work. To replace a lock that contains local paths, replay
+it into a fresh directory and copy the newly generated lock back to your
+repository. Replay leaves the source file intact.
 
 Lockfiles are executable supply-chain input: they contain exact package URLs and
 hashes. Only use lockfiles from repositories and commits you trust.

@@ -14,13 +14,50 @@ from pathlib import Path
 
 from filelock import FileLock
 
+from ._json import _atomic_write_json
 from .config import CACHE_DIR, CONFIG_DIR, DATA_DIR, TEMP_DIR
-from .install_status import destination_lock, get_installed_versions, installation_key
+from .install_status import (
+    INSTALL_MARKER,
+    destination_lock,
+    get_installed_versions,
+    installation_key,
+    local_install_id,
+)
 from .lockfile import Lockfile
 
 logger = logging.getLogger(__name__)
 
-INSTALL_MARKER = ".portablemsvc-install"
+
+def write_install_metadata(
+    root: Path, install_id: str, lockfile: Lockfile, files: dict[str, Path]
+) -> None:
+    """Bind local ownership and the actual cache locations to this kit only."""
+    _atomic_write_json(
+        root / INSTALL_MARKER,
+        {
+            "install_id": install_id,
+            "installation_key": installation_key(lockfile.to_dict()),
+            "downloaded_paths": {name: str(path) for name, path in files.items()},
+        },
+    )
+
+
+def refresh_reused_lock(
+    root: Path, lock: Lockfile, *, source: Path | None = None, export: Path | None = None
+) -> None:
+    """Update only an owned kit's legacy copy. Never rewrite a replay input."""
+    pin = root / "portablemsvc.lock"
+    legacy_id = lock.data.get("install_id")
+    if (
+        legacy_id
+        and (source is None or source.resolve() != pin.resolve())
+        and _looks_like_portablemsvc_output(root)
+    ):
+        # Write the receipt first. It also matches the old pin if the second write fails.
+        write_install_metadata(root, legacy_id, lock, lock.downloaded_paths)
+        lock.write(pin)
+    if export is not None and export.resolve() != pin.resolve():
+        lock.write(export)
 
 
 def _looks_like_portablemsvc_output(path: Path) -> bool:
@@ -31,17 +68,16 @@ def _looks_like_portablemsvc_output(path: Path) -> bool:
         data = json.loads((path / "portablemsvc.lock").read_bytes())
         if not isinstance(data, dict) or data.get("lockfile_version") != "1.0":
             return False
-        install_id = data.get("install_id")
-        if not isinstance(install_id, str) or not install_id:
+        install_id = local_install_id(path, data)
+        if not install_id:
             return False
-        marker = path / INSTALL_MARKER
-        if marker.exists():
-            return marker.read_text(encoding="utf-8") == install_id
+        if (path / INSTALL_MARKER).is_file():
+            return True
         # Legacy kits predate the marker. Require both the registered location
         # and local metadata, even when the pin contains an ID.
         if not (path / "env.json").is_file() or not (path / "activate.cmd").is_file():
             return False
-    except (OSError, ValueError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
     record = get_installed_versions().get(install_id)
     return bool(record and record.get("path") and Path(record["path"]).resolve() == path.resolve())

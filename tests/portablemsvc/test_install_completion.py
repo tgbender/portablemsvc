@@ -10,7 +10,7 @@ import pytest
 from filelock import FileLock
 from typer.testing import CliRunner
 
-from portablemsvc import cli, controller, install_output, install_status
+from portablemsvc import cli, controller, download, install_output, install_status
 from portablemsvc.install_status import InstallationDatabaseError, find_matching_install
 from portablemsvc.lockfile import Lockfile
 
@@ -202,9 +202,9 @@ def test_database_is_written_once_after_activation_and_lockfile(installation, mo
     record = json.loads(db.read_text())[result["install_id"]]
     assert record["path"] == str(output.resolve())
     assert (output / "activate.cmd").exists()
-    assert (
-        json.loads((output / "portablemsvc.lock").read_text())["install_id"] == result["install_id"]
-    )
+    assert "install_id" not in json.loads((output / "portablemsvc.lock").read_bytes())
+    receipt = json.loads((output / ".portablemsvc-install").read_bytes())
+    assert receipt["install_id"] == result["install_id"]
     assert not next(output.rglob("cl.exe")).with_name("vctip.exe").exists()
     assert json.loads((output / "env.json").read_text())["CC"] == str(next(output.rglob("cl.exe")))
 
@@ -333,7 +333,7 @@ def test_successful_install_exports_the_completed_lockfile(installation, locatio
         lockfile_path=external,
     )
     assert external.read_bytes() == (output / "portablemsvc.lock").read_bytes()
-    assert json.loads(external.read_bytes())["install_id"] == result["install_id"]
+    assert "install_id" not in json.loads(external.read_bytes())
     assert result["install_id"] in json.loads(db.read_bytes())
 
 
@@ -512,3 +512,167 @@ def test_reader_waits_until_replacement_finishes(installation, monkeypatch, roll
             result = writer.result(timeout=10)
             match = reader.result(timeout=10)
             assert match and match[0] == result["install_id"]
+
+
+def test_catalog_and_replay_write_the_same_portable_pin(installation, monkeypatch):
+    source, _, _ = installation
+    archive = source.parent / "fixture.vsix"
+    sha = hashlib.sha256(archive.read_bytes()).hexdigest()
+    source_info = {
+        "channel_manifest_url": "https://example.test/channel",
+        "channel_manifest_hash": "1" * 64,
+        "vs_manifest_url": "https://example.test/catalog",
+        "vs_manifest_hash": "2" * 64,
+        "vs_manifest_declared_hash": "3" * 64,
+        "vs_manifest_downloaded_hash": "2" * 64,
+    }
+    resolved = json.loads(source.read_bytes())["resolved"]
+    parsed = {
+        "selected_msvc": {**resolved["msvc"], "manifest_version": "14.44.35223"},
+        "selected_sdk": {
+            **resolved["sdk"],
+            "manifest_version": "10.0.26100.5",
+            "package_info": {"payloads": []},
+        },
+        "msvc_payloads": {
+            archive.name: {
+                "sha256": sha,
+                "package": "compiler",
+                "url": "https://example.test/tool.vsix",
+            }
+        },
+        "sdk_payloads": {},
+    }
+    monkeypatch.setattr(controller, "get_vs_manifest", lambda **kw: ({}, source_info))
+    monkeypatch.setattr(controller, "parse_vs_manifest", lambda *a, **kw: parsed)
+    monkeypatch.setattr(controller, "download_files", download.download_files)
+    monkeypatch.setattr(download, "_stream_download", lambda *a, **kw: (archive.read_bytes(), sha))
+
+    pins = []
+    for name in ["first", "second", "replay"]:
+        root = source.parent / name
+        output, cache = root / "kit", root / "cache"
+        monkeypatch.setattr(controller, "CACHE_DIR", cache)
+        if name == "replay":
+            result = controller.install_from_lockfile(
+                lockfile_path=pins[0], output_dir=output, accept_license=True
+            )
+        else:
+            result = controller.install_msvc(
+                output_dir=output,
+                lockfile_path=root / "export.lock",
+                vs_version=2026,
+                accept_license=True,
+            )
+            assert (root / "export.lock").read_bytes() == (
+                output / "portablemsvc.lock"
+            ).read_bytes()
+        pins.append(output / "portablemsvc.lock")
+        assert not result["already_installed"]
+        data = json.loads(pins[-1].read_bytes())
+        assert "downloaded_path" not in data["files"][0]
+        assert data["files"][0]["sha256"] == sha
+        assert data["files"][0]["url"] == "https://example.test/tool.vsix"
+        assert data["resolved"]["sdk"]["manifest_version"] == "10.0.26100.5"
+        assert data["sources"]["vs_manifest"]["channel_declared_sha256"] == "3" * 64
+        assert data["vs_version"] == 2026 and data["preview_tools"] is False
+        assert not {"env_spec", "install_id", "created_at"} & data.keys()
+        assert source.parent.name not in str(data)
+        env = json.loads((output / "env.json").read_bytes())
+        assert Path(env["CC"]).is_relative_to(output)
+        local = json.loads((output / ".portablemsvc-install").read_bytes())
+        assert local["install_id"] == result["install_id"]
+        assert Path(local["downloaded_paths"][archive.name]).is_relative_to(cache)
+    assert pins[0].read_bytes() == pins[1].read_bytes() == pins[2].read_bytes()
+
+    export = source.parent / "reused.lock"
+    reused = controller.install_msvc(
+        output_dir=pins[0].parent, lockfile_path=export, vs_version=2026, accept_license=True
+    )
+    assert reused["already_installed"]
+    assert export.read_bytes() == pins[0].read_bytes()
+
+
+def test_replay_strips_old_machine_metadata_and_preserves_the_input(installation):
+    source, output, _ = installation
+    old = json.loads(source.read_bytes())
+    machine = "C:/Users/example-user/cache"
+    old.update(
+        install_id="other-machine-id",
+        created_at="2020-01-01",
+        env_spec={"CC": machine + "/cl.exe"},
+        removed_files=[machine + "/obsolete.dll"],
+        extraction_sequence=[{"order": 1, "filename": machine + "/archive"}],
+        extra_diagnostics={"workdir": machine},
+    )
+    old["files"][0].update(
+        downloaded_path=machine + "/compiler.vsix",
+        extracted_paths=[machine + "/tool.exe"],
+        cache_debug=machine,
+    )
+    old["resolved"]["msvc"]["location"] = machine
+    old["tool_versions"] = {"cl.exe": "19.44.35229.0", machine + "/tool.exe": "1.0"}
+    original = json.dumps(old).encode()
+    source.write_bytes(original)
+    assert Lockfile.load(source).to_dict()["files"][0]["sha256"] == old["files"][0]["sha256"]
+    result = controller.install_from_lockfile(
+        lockfile_path=source, output_dir=output, accept_license=True
+    )
+    current = json.loads((output / "portablemsvc.lock").read_bytes())
+    assert "example-user" not in str(current)
+    assert "example-user" not in (output / ".portablemsvc-install").read_text()
+    assert "other-machine-id" not in str(current)
+    assert current["files"][0]["sha256"] == old["files"][0]["sha256"]
+    assert current["tool_versions"] == {"cl.exe": "19.44.35229.0"}
+    assert source.read_bytes() == original
+    assert (
+        controller.install_from_lockfile(lockfile_path=source, accept_license=True)["install_id"]
+        == result["install_id"]
+    )
+
+
+def test_reuse_upgrades_only_an_owned_legacy_copy(installation):
+    source, output, db = installation
+    first = controller.install_from_lockfile(
+        lockfile_path=source, output_dir=output, accept_license=True
+    )
+    pin = output / "portablemsvc.lock"
+    marker = output / ".portablemsvc-install"
+    old = json.loads(pin.read_bytes())
+    old["install_id"] = first["install_id"]
+    old["files"][0]["downloaded_path"] = str(source.parent / "fixture.vsix")
+    old["env_spec"] = {"CC": str(output / "local")}
+    pin.write_text(json.dumps(old))
+    marker.unlink()
+    source_bytes = source.read_bytes()
+    database_bytes = db.read_bytes()
+    assert install_status.find_matching_install(
+        {"fixture.vsix": old["files"][0]["sha256"]}, "x64", ["x64"]
+    )
+    assert json.loads(pin.read_bytes()) == old
+    # A caller may replay directly from the installed copy. Respect that input.
+    same = controller.install_from_lockfile(lockfile_path=pin, accept_license=True)
+    assert same["already_installed"] and json.loads(pin.read_bytes()) == old
+    again = controller.install_from_lockfile(lockfile_path=source, accept_license=True)
+    assert again["already_installed"] and again["install_id"] == first["install_id"]
+    assert source.read_bytes() == source_bytes
+    assert db.read_bytes() == database_bytes
+    assert "downloaded_path" not in json.loads(pin.read_bytes())["files"][0]
+    assert "env_spec" not in json.loads(pin.read_bytes())
+    assert json.loads(marker.read_bytes())["install_id"] == first["install_id"]
+    install_output.validate_replaceable_output_dir(output)
+
+
+def test_portable_lock_alone_or_with_wrong_receipt_never_authorizes_replacement(installation):
+    source, output, _ = installation
+    controller.install_from_lockfile(lockfile_path=source, output_dir=output, accept_license=True)
+    marker = output / ".portablemsvc-install"
+    receipt = json.loads(marker.read_bytes())
+    install_output.validate_replaceable_output_dir(output)
+    marker.unlink()
+    with pytest.raises(ValueError, match="Refusing to replace"):
+        install_output.validate_replaceable_output_dir(output)
+    receipt["installation_key"] = "different-kit"
+    marker.write_text(json.dumps(receipt))
+    with pytest.raises(ValueError, match="Refusing to replace"):
+        install_output.validate_replaceable_output_dir(output)

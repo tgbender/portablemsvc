@@ -45,16 +45,24 @@ def test_normal_install_has_lockfile(normal_test_install):
 
 
 @pytest.mark.cli
-def test_lockfile_install_rewrites_output_lockfile(lockfile_test_install):
-    """Lockfile install should write metadata for the new install."""
-    lockfile_path = lockfile_test_install["lockfile"]
-    assert lockfile_path.exists()
-
-    lock_data = json.loads(lockfile_path.read_text())
-    assert lock_data["install_id"]
-    assert lock_data["env_spec"]
-    assert lock_data["env_spec"]["CC"]
-    assert lock_data["resolved"]["msvc"]["vctools_version"]
+def test_replay_keeps_portable_lock_and_local_activation(
+    normal_test_install, lockfile_test_install
+):
+    """Both install paths emit identical pins and maintain separate activation data."""
+    assert (
+        normal_test_install["lockfile"].read_bytes()
+        == lockfile_test_install["lockfile"].read_bytes()
+    )
+    for install in (normal_test_install, lockfile_test_install):
+        root = install["install_path"]
+        pin = json.loads(install["lockfile"].read_bytes())
+        assert not {"install_id", "env_spec", "created_at"} & pin.keys()
+        assert pin["resolved"]["msvc"]["vctools_version"]
+        assert all("downloaded_path" not in entry for entry in pin["files"])
+        assert Path(json.loads((root / "env.json").read_bytes())["CC"]).is_relative_to(root)
+        local = json.loads((root / ".portablemsvc-install").read_bytes())
+        assert local["install_id"]
+        assert set(local["downloaded_paths"]) == {entry["filename"] for entry in pin["files"]}
 
 
 @pytest.mark.cli

@@ -5,7 +5,7 @@ import logging
 import os
 import shutil
 import uuid
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -20,6 +20,7 @@ from .lockfile import Lockfile
 logger = logging.getLogger(__name__)
 
 STATUS_DB_FILENAME = "installed.json"
+INSTALL_MARKER = ".portablemsvc-install"
 LOCK_TIMEOUT = 60  # seconds
 LOCK_TTL = 300  # seconds (5 minutes)
 
@@ -67,6 +68,26 @@ def installation_key(lock_data: dict[str, Any]) -> str:
         "files": {f["filename"].lower(): f["sha256"].lower() for f in lock_data["files"]},
     }
     return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+
+
+def local_install_id(root: Path, lock_data: dict[str, Any]) -> str | None:
+    """Read a local receipt or an older kit with its ID embedded in the lock."""
+    legacy = lock_data.get("install_id")
+    marker = root / INSTALL_MARKER
+    if not marker.is_file():
+        return legacy if isinstance(legacy, str) and legacy else None
+    raw = marker.read_text(encoding="utf-8")
+    if legacy and raw == legacy:  # Earlier markers were plain-text installation IDs.
+        return raw
+    receipt = json.loads(raw)
+    if not isinstance(receipt, dict) or receipt.get("installation_key") != installation_key(
+        lock_data
+    ):
+        raise ValueError("Local installation metadata does not match the toolchain lock")
+    iid = receipt.get("install_id")
+    if not isinstance(iid, str) or not iid or (legacy and legacy != iid):
+        raise ValueError("Invalid local installation ID")
+    return iid
 
 
 def _cleanup_stale_lock(lock_file: Path) -> None:
@@ -253,11 +274,13 @@ def find_matching_install(
     cab_hashes: dict[str, str] | None = None,
     output_dir: Path | None = None,
     db_path: Path | None = None,
+    on_reuse: Callable[[Path, Lockfile], None] | None = None,
 ) -> tuple[str, dict[str, Any]] | None:
     """Reuse a completed installation only when its recorded payloads match.
 
     Normal resolution supplies MSIs/VSIXs plus the catalog's CAB hashes. Lockfile
-    replay supplies the complete file set. Existing v1 locks need no migration.
+    replay supplies the complete file set. Only installers pass on_reuse, which
+    runs after validation while the destination lock is still held.
     """
     if not files:
         return None
@@ -273,13 +296,14 @@ def find_matching_install(
             if record.get("host") != host or list(dict.fromkeys(record["targets"])) != targets:
                 continue
             try:
-                lock = Lockfile.load(root / "portablemsvc.lock").to_dict()
+                installed = Lockfile.load(root / "portablemsvc.lock")
+                lock = installed.data
                 env = json.loads((root / "env.json").read_text(encoding="utf-8"))
                 if lock["host"] != host or lock["targets"] != targets:
                     continue
                 if any(not (root / f"activate.{ext}").is_file() for ext in ("cmd", "ps1", "xsh")):
                     continue
-                if lock.get("install_id", install_id) != install_id:
+                if local_install_id(root, lock) not in (None, install_id):
                     continue
                 recorded = {f["filename"].lower(): f["sha256"].lower() for f in lock["files"]}
                 if cab_hashes is None:
@@ -305,10 +329,12 @@ def find_matching_install(
                     continue
                 validate_install_layout(root, version, record["sdk_version"], host, targets)
                 validate_telemetry_removed(root, version, host, targets)
-                return install_id, record
             except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
                 logger.warning("Skipping unusable installation %s: %s", root, error)
                 continue
+            if on_reuse is not None:
+                on_reuse(root, installed)
+            return install_id, record
     return None
 
 
