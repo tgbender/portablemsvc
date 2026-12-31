@@ -207,6 +207,8 @@ Without an explicit selection, `get-path`, `get-activate` and `register` choose
 the highest installed MSVC toolset, then the highest primary `cl.exe` file
 version recorded in `env.json`. A known compiler version wins over a missing
 one. Equal versions, including two unknown versions, favor the newest install.
+Automatic selection skips missing directories and keeps their records so
+toolchains on disconnected drives are available again when reconnected.
 
 Use `--id` to select a specific installed kit. For reproducible builds,
 `get-path --lockfile` and `get-activate --lockfile` match the exact package

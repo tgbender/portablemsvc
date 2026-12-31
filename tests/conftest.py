@@ -92,10 +92,10 @@ def system_install():
     from portablemsvc.install_status import default_install_id, get_installed_versions
 
     installs = get_installed_versions()
-    if not installs:
+    latest_id = default_install_id(installs)
+    if latest_id is None:
         pytest.skip("No system MSVC install found. Run 'portablemsvc install' first.")
 
-    latest_id = default_install_id(installs)
     latest_info = installs[latest_id]
 
     return {

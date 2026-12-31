@@ -297,17 +297,23 @@ def _resolve_install(install_id: str | None, lockfile: str | None) -> tuple[str,
     if lockfile:
         return _lookup_lockfile(lockfile)
     installs = get_installed_versions()
-    if not installs:
-        typer.echo("Error: No installations found", err=True)
-        raise typer.Exit(1)
-    if not install_id:
-        install_id = default_install_id(installs)
-    if install_id in installs:
-        root = Path(installs[install_id]["path"])
-        with locked_record(install_id, root) as record:
+    while installs:
+        candidate = install_id if install_id is not None else default_install_id(installs)
+        if candidate is None or candidate not in installs:
+            break
+        root = Path(installs[candidate]["path"])
+        with locked_record(candidate, root) as record:
             if record and root.is_dir():
-                return install_id, record
-    typer.echo(f"Error: No installation with ID '{install_id}'", err=True)
+                return candidate, record
+        if install_id is not None:
+            break
+        # It disappeared while waiting. Retry only in this in-memory snapshot.
+        del installs[candidate]
+
+    if install_id is None:
+        typer.echo("Error: No installations found", err=True)
+    else:
+        typer.echo(f"Error: No installation with ID '{install_id}'", err=True)
     raise typer.Exit(1)
 
 

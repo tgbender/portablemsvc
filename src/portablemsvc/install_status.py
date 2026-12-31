@@ -217,11 +217,15 @@ def _version_parts(version: object) -> tuple[int, ...]:
         return ()
 
 
-def default_install_id(installs: dict[str, dict[str, Any]]) -> str:
-    """Select the highest toolset, then compiler build, then installation time."""
+def default_install_id(installs: dict[str, dict[str, Any]]) -> str | None:
+    """Rank available kits by toolset, compiler build and installation time."""
     toolsets = {
-        iid: _version_parts(record.get("msvc_toolset_version")) for iid, record in installs.items()
+        iid: _version_parts(record.get("msvc_toolset_version"))
+        for iid, record in installs.items()
+        if Path(record["path"]).is_dir()
     }
+    if not toolsets:
+        return None
     highest = max(toolsets.values())
     candidates = [iid for iid, toolset in toolsets.items() if toolset == highest]
     if len(candidates) == 1:

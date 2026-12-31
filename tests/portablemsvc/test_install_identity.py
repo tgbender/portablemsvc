@@ -236,3 +236,83 @@ def test_default_selection(tmp_path, monkeypatch, first_toolset, first_cl, secon
     )
     run("register", "--id", other)
     assert registrations[-1] == other
+
+
+def test_default_skips_missing_kit_without_changing_exact_lookups(tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+
+    from portablemsvc import cli, registry_helpers
+
+    kept, db, _ = recorded_install(tmp_path)
+    later, _, _ = recorded_install(tmp_path / "build")
+    pin = tmp_path / "later.lock"
+    data = json.loads((later / "portablemsvc.lock").read_bytes())
+    data["files"][0]["sha256"] = "d" * 64
+    pin.write_text(json.dumps(data))
+    (later / "portablemsvc.lock").write_bytes(pin.read_bytes())
+    record = json.loads(db.read_bytes())["existing"]
+    record["msvc_toolset_version"] = "14.44"
+    newer = dict(record, path=str(later), msvc_toolset_version="14.52")
+    db.write_text(json.dumps({"existing": record, "newer": newer}))
+    original = db.read_bytes()
+    monkeypatch.setattr("portablemsvc.install_status.CONFIG_DIR", tmp_path)
+    registrations = []
+    monkeypatch.setattr(
+        registry_helpers, "register_toolchain", lambda iid, root: registrations.append(root)
+    )
+    runner = CliRunner()
+    assert runner.invoke(cli.app, ["get-path"]).stdout.strip() == str(later)
+    offline = later.parent.rename(tmp_path / "offline")
+    assert runner.invoke(cli.app, ["get-path"]).stdout.strip() == str(kept)
+    activation = runner.invoke(cli.app, ["get-activate", "--shell", "cmd"])
+    assert activation.exit_code == 0 and str(kept) in activation.stdout
+    assert runner.invoke(cli.app, ["register"]).exit_code == 0
+    for command in ("get-path", "get-activate", "register"):
+        assert runner.invoke(cli.app, [command, "--id", "newer"]).exit_code == 1
+    for command in ("get-path", "get-activate"):
+        assert runner.invoke(cli.app, [command, "--lockfile", str(pin)]).exit_code == 1
+    assert registrations == [kept]
+    offline.rename(later.parent)
+    assert runner.invoke(cli.app, ["get-path"]).stdout.strip() == str(later)
+    assert db.read_bytes() == original
+
+
+def test_default_retries_if_winner_disappears_before_lock(tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+
+    from portablemsvc import cli
+
+    kept, db, _ = recorded_install(tmp_path)
+    winner = tmp_path / "newer"
+    winner.mkdir()
+    installs = json.loads(db.read_bytes())
+    installs["newer"] = dict(installs["existing"], path=str(winner), msvc_toolset_version="14.52")
+    db.write_text(json.dumps(installs))
+    monkeypatch.setattr("portablemsvc.install_status.CONFIG_DIR", tmp_path)
+    lock = cli.locked_record
+
+    def vanish(iid, root):
+        if root == winner:
+            winner.rmdir()
+        return lock(iid, root)
+
+    monkeypatch.setattr(cli, "locked_record", vanish)
+    result = CliRunner().invoke(cli.app, ["get-path"])
+    assert result.exit_code == 0 and result.stdout.strip() == str(kept)
+    assert not winner.exists()
+
+
+def test_default_with_only_missing_kits_reports_empty(tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+
+    from portablemsvc import cli
+
+    root, db, _ = recorded_install(tmp_path)
+    original = db.read_bytes()
+    root.rename(tmp_path / "offline")
+    monkeypatch.setattr("portablemsvc.install_status.CONFIG_DIR", tmp_path)
+    result = CliRunner().invoke(cli.app, ["get-path"])
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert "No installations found" in result.stderr
+    assert db.read_bytes() == original
