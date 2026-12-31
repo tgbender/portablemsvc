@@ -1,4 +1,5 @@
 import logging
+import uuid
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
@@ -260,15 +261,15 @@ def _complete_install(
         install_output.installation_output_dir(output_dir, lockfile) as output_dir,
         install_output.staged_install(output_dir) as stage,
     ):
-        extracted = extract_into_stage(
+        extract_into_stage(
             files_map,
             stage,
             lockfile=lockfile if record_extraction else None,
             msi_extractor=msi_extractor,
         )
+        existing_id = _install_id_for_output(output_dir)
         result = install_msvc_components(
             stage,
-            extracted,
             host,
             targets,
             msvc_toolset_version=resolved["msvc"]["toolset_version"],
@@ -276,9 +277,8 @@ def _complete_install(
             sdk_build_number=resolved["sdk"]["build_number"],
             sdk_version=resolved["sdk"]["version"],
             lockfile=lockfile,
-            record_install=False,
-            install_id=_install_id_for_output(output_dir),
         )
+        result["install_id"] = existing_id or str(uuid.uuid4())
         spec = _generate_env_spec(
             output_dir,
             host,

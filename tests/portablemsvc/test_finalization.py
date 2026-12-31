@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from portablemsvc.install import install_msvc_components
@@ -14,32 +16,26 @@ def candidate(tmp_path, monkeypatch):
     monkeypatch.setattr("portablemsvc.install._setup_debug_crt", lambda *a: None)
     monkeypatch.setattr("portablemsvc.install._setup_msdia140", lambda *a: None)
     monkeypatch.setattr("portablemsvc.install._collect_tool_versions", lambda *a: {})
-    monkeypatch.setattr("portablemsvc.install.save_installed_version", lambda **kw: "existing")
-    monkeypatch.setattr(
-        "portablemsvc.install_status.get_installed_versions",
-        lambda *a: {
-            "existing": {
-                "path": str(tmp_path),
-                "host": "x64",
-                "targets": ["x64"],
-                "msvc_toolset_version": "14.44",
-                "sdk_build_number": "26100",
-            }
-        },
-    )
     return tmp_path, bin_dir
 
 
 def finalize(root):
     return install_msvc_components(
-        root, {}, "x64", ["x64"], "14.44", "14.44.17.14", "26100", "10.0.26100.0"
+        root, "x64", ["x64"], "14.44", "14.44.17.14", "26100", "10.0.26100.0"
     )
 
 
-def test_existing_record_cannot_bypass_finalization(candidate):
+def test_finalization_leaves_existing_record_untouched(candidate, monkeypatch):
     root, bin_dir = candidate
+    config = root / "config"
+    config.mkdir()
+    monkeypatch.setattr("portablemsvc.install_status.CONFIG_DIR", config)
+    db = config / "installed.json"
+    previous = json.dumps({"existing": {"path": str(root), "host": "x64", "targets": ["x64"]}})
+    db.write_text(previous)
     result = finalize(root)
-    assert result["install_id"] == "existing"
+    assert db.read_text() == previous
+    assert result["msvc_vctools_version"] == "14.44.35207"
     assert (bin_dir / "cl.exe").exists()
     assert not (bin_dir / "vctip.exe").exists()
     assert not (bin_dir / "Microsoft.VisualStudio.Telemetry.dll").exists()

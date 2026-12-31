@@ -1,15 +1,8 @@
 import json
 import logging
 import shutil
-import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
-
-from .install_status import (
-    save_installed_version,
-    validate_install_layout,
-    validate_telemetry_removed,
-)
 
 if TYPE_CHECKING:
     from .lockfile import Lockfile
@@ -36,6 +29,41 @@ MSDIA140_PATHS = {
     "arm": "arm/msdia140.dll",
     "arm64": "arm64/msdia140.dll",
 }
+
+
+def validate_telemetry_removed(output_dir: Path, version: str, host: str, targets: list[str]):
+    for target in targets:
+        bin_dir = output_dir / "VC/Tools/MSVC" / version / f"bin/Host{host}" / target
+        for name in ("vctip.exe", "Microsoft.VisualStudio.Telemetry.dll"):
+            if (bin_dir / name).exists():
+                raise RuntimeError(f"Telemetry artifact remains after cleanup: {bin_dir / name}")
+
+
+def validate_install_layout(
+    root: Path, msvc_version: str, sdk_version: str, host: str, targets: list[str]
+) -> None:
+    """Check required compiler/SDK capabilities before making the install visible."""
+    msvc = root / "VC/Tools/MSVC" / msvc_version
+    sdk = root / "Windows Kits/10"
+    required = [
+        msvc / "include/vcruntime.h",
+        sdk / "Include" / sdk_version / "ucrt/stdio.h",
+        sdk / "Include" / sdk_version / "um/windows.h",
+    ]
+    for target in targets:
+        required.extend(
+            msvc / f"bin/Host{host}" / target / name for name in ("cl.exe", "link.exe", "lib.exe")
+        )
+        required.extend(
+            [
+                msvc / "lib" / target / "libcmt.lib",
+                sdk / "Lib" / sdk_version / "ucrt" / target / "libucrt.lib",
+                sdk / "Lib" / sdk_version / "um" / target / "kernel32.lib",
+            ]
+        )
+    missing = [str(path.relative_to(root)) for path in required if not path.is_file()]
+    if missing:
+        raise ValueError(f"Incomplete compiler/SDK layout: {', '.join(missing)}")
 
 
 def _cleanup_unnecessary_files(
@@ -279,7 +307,6 @@ def _detect_msvc_vctools_version(output_dir: Path, host: str, primary_target: st
 
 def install_msvc_components(
     output_dir: Path,
-    extracted_files: dict[str, set[Path]],
     host: str,
     targets: list[str],
     msvc_toolset_version: str,
@@ -287,36 +314,8 @@ def install_msvc_components(
     sdk_build_number: str,
     sdk_version: str,
     lockfile: Optional["Lockfile"] = None,
-    *,
-    record_install: bool = True,
-    install_id: str | None = None,
 ) -> dict[str, Any]:
-    """
-    Install MSVC components after extraction.
-
-    This function handles post-extraction setup including:
-    - Cleaning up unnecessary files
-    - Setting up msdia140.dll
-    - Setting up debug CRT runtime files
-    - Creating setup batch files
-
-    Args:
-        output_dir: Directory where files were extracted
-        extracted_files: Dictionary with 'msvc' and 'sdk' keys mapping to sets of extracted paths
-        host: Host architecture
-        targets: List of target architectures
-        msvc_version: Optional specific MSVC version (if None, will be detected)
-        sdk_version: Optional specific SDK version (if None, will be detected)
-        lockfile: Optional Lockfile instance to record installation
-
-    Returns:
-        Dictionary with detected 'msvc_version', 'sdk_version', 'install_id',
-        and 'tool_versions'
-    """
-    actual_toolset = msvc_toolset_version
-    actual_package = msvc_package_version
-    actual_build_num = sdk_build_number
-    actual_sdk_ver = sdk_version
+    """Finalize an extracted toolchain and return its resolved versions."""
 
     # Detect the actual on-disk VCToolsVersion (differs from package version)
     primary_tgt = targets[0] if targets else host
@@ -325,44 +324,26 @@ def install_msvc_components(
         lockfile.set_msvc_vctools_version(actual_vctools)
 
     logger.info(
-        f"Installing MSVC toolset={actual_toolset} package={actual_package} "
-        f"vctools={actual_vctools} SDK build={actual_build_num} host={host} targets={targets}"
+        f"Installing MSVC toolset={msvc_toolset_version} package={msvc_package_version} "
+        f"vctools={actual_vctools} SDK build={sdk_build_number} host={host} targets={targets}"
     )
 
     # Perform installation steps
     _setup_debug_crt(output_dir, actual_vctools, host, targets)
     _setup_msdia140(output_dir, actual_vctools, host, targets)
-    _cleanup_unnecessary_files(output_dir, actual_vctools, actual_sdk_ver, host, targets, lockfile)
+    _cleanup_unnecessary_files(output_dir, actual_vctools, sdk_version, host, targets, lockfile)
     validate_telemetry_removed(output_dir, actual_vctools, host, targets)
-    validate_install_layout(output_dir, actual_vctools, actual_sdk_ver, host, targets)
-    _create_setup_batch_files(output_dir, actual_vctools, actual_sdk_ver, host, targets)
+    validate_install_layout(output_dir, actual_vctools, sdk_version, host, targets)
+    _create_setup_batch_files(output_dir, actual_vctools, sdk_version, host, targets)
 
-    # Collect tool versions (guarded with timeout)
     tool_versions = _collect_tool_versions(output_dir, actual_vctools, host, targets, lockfile)
 
-    # Save installation record
-    if record_install:
-        install_id = save_installed_version(
-            output_dir=output_dir,
-            msvc_toolset_version=actual_toolset,
-            msvc_package_version=actual_package,
-            msvc_vctools_version=actual_vctools,
-            sdk_version=actual_sdk_ver,
-            sdk_build_number=actual_build_num,
-            host=host,
-            targets=targets,
-            install_id=install_id,
-        )
-    else:
-        install_id = install_id or str(uuid.uuid4())
-
     return {
-        "msvc_toolset_version": actual_toolset,
-        "msvc_package_version": actual_package,
+        "msvc_toolset_version": msvc_toolset_version,
+        "msvc_package_version": msvc_package_version,
         "msvc_vctools_version": actual_vctools,
-        "sdk_version": actual_sdk_ver,
-        "sdk_build_number": actual_build_num,
-        "install_id": install_id,
+        "sdk_version": sdk_version,
+        "sdk_build_number": sdk_build_number,
         "tool_versions": tool_versions,
     }
 

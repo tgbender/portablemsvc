@@ -14,6 +14,7 @@ from filelock import FileLock
 
 from ._json import _atomic_write_json
 from .config import ALL_HOSTS, ALL_TARGETS, CONFIG_DIR
+from .install import validate_install_layout, validate_telemetry_removed
 from .lockfile import Lockfile
 
 logger = logging.getLogger(__name__)
@@ -238,41 +239,6 @@ def is_version_installed(
         return install_id
 
     return None
-
-
-def validate_telemetry_removed(output_dir: Path, version: str, host: str, targets: list[str]):
-    for target in targets:
-        bin_dir = output_dir / "VC/Tools/MSVC" / version / f"bin/Host{host}" / target
-        for name in ("vctip.exe", "Microsoft.VisualStudio.Telemetry.dll"):
-            if (bin_dir / name).exists():
-                raise RuntimeError(f"Telemetry artifact remains after cleanup: {bin_dir / name}")
-
-
-def validate_install_layout(
-    root: Path, msvc_version: str, sdk_version: str, host: str, targets: list[str]
-) -> None:
-    """Check required compiler/SDK capabilities before making the install visible."""
-    msvc = root / "VC/Tools/MSVC" / msvc_version
-    sdk = root / "Windows Kits/10"
-    required = [
-        msvc / "include/vcruntime.h",
-        sdk / "Include" / sdk_version / "ucrt/stdio.h",
-        sdk / "Include" / sdk_version / "um/windows.h",
-    ]
-    for target in targets:
-        required.extend(
-            msvc / f"bin/Host{host}" / target / name for name in ("cl.exe", "link.exe", "lib.exe")
-        )
-        required.extend(
-            [
-                msvc / "lib" / target / "libcmt.lib",
-                sdk / "Lib" / sdk_version / "ucrt" / target / "libucrt.lib",
-                sdk / "Lib" / sdk_version / "um" / target / "kernel32.lib",
-            ]
-        )
-    missing = [str(path.relative_to(root)) for path in required if not path.is_file()]
-    if missing:
-        raise ValueError(f"Incomplete compiler/SDK layout: {', '.join(missing)}")
 
 
 def destination_lock(root: Path) -> FileLock:

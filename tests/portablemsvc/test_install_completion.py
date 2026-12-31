@@ -10,7 +10,7 @@ import pytest
 from filelock import FileLock
 from typer.testing import CliRunner
 
-from portablemsvc import cli, controller, install_output
+from portablemsvc import cli, controller, install_output, install_status
 from portablemsvc.install_status import InstallationDatabaseError, find_matching_install
 from portablemsvc.lockfile import Lockfile
 
@@ -183,11 +183,22 @@ def test_metadata_failure_does_not_record_installation(installation, monkeypatch
     assert not output.exists()
 
 
-def test_database_is_written_after_activation_and_lockfile(installation):
+def test_database_is_written_once_after_activation_and_lockfile(installation, monkeypatch):
     source, output, db = installation
+    writes = []
+    write = install_status._atomic_write_json
+
+    def observe(path, data):
+        assert (output / "activate.cmd").is_file()
+        assert (output / "portablemsvc.lock").is_file()
+        writes.append(path)
+        write(path, data)
+
+    monkeypatch.setattr(install_status, "_atomic_write_json", observe)
     result = controller.install_from_lockfile(
         lockfile_path=source, output_dir=output, accept_license=True
     )
+    assert writes == [db]
     record = json.loads(db.read_text())[result["install_id"]]
     assert record["path"] == str(output.resolve())
     assert (output / "activate.cmd").exists()
