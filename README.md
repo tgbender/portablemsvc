@@ -2,6 +2,21 @@
 
 **PortableMSVC** is a command-line utility for downloading, extracting, and managing a fully portable Microsoft C/C++ toolchain (MSVC + Windows SDK) on Windows, without requiring a full Visual Studio install.
 
+## Upgrading from 0.3.0
+
+- **VS 2026 Stable is the new default** for `search` and `install`. To keep the
+  previous catalog, add `--vs-version 2022` to both commands. In Python, pass
+  `vs_version=2022` to `get_available_versions` or `install_msvc`.
+- **New lockfiles use v2.** Version 0.4.0 reads v1 and v2. Upgrade every machine
+  and build job that reads the lockfile before committing a v2 pin. Existing
+  v1 pins still select the same packages. [Lockfile migration](#migrating-a-v1-lockfile)
+  is optional.
+- If you registered a kit with 0.3.0, run `portablemsvc unregister` before
+  replacing or deleting it. Cleanup needs the original kit's `env.json`.
+
+See the [0.4.0 release notes](https://github.com/tgbender/portablemsvc/blob/v0.4.0/releases/0.4.0.md)
+for other changes and compatibility notes.
+
 ## Features
 
 - Fetch the latest (or specified) MSVC toolset and Windows SDK from the official Visual Studio release channel
@@ -346,27 +361,44 @@ rem In CI, install the pinned packages.
 portablemsvc install-from-lockfile portablemsvc.lock --accept-license
 ```
 
-New installations write v2 locks. Use a v2-capable PortableMSVC in CI. This
-version also reads v1 locks. To replace a lock that contains local paths, replay
-it into a fresh directory and copy the newly generated lock back to your
-repository. Replay leaves the source file intact.
+Only use lockfiles from repositories and commits you trust. They specify the
+exact URLs and hashes of the tools you will run.
 
-Some 0.3.0 locks for SDK 26100 omit the SDK installers entirely. If replay
-reports missing SDK headers or libraries, regenerate the kit and its lock
-from the catalog with `portablemsvc install --vs-version 2022 --sdk-version 26100`.
-Specify the original `--msvc-version` and targets if needed.
+### Migrating a v1 lockfile
 
-Lockfiles are executable supply-chain input: they contain exact package URLs and
-hashes. Only use lockfiles from repositories and commits you trust.
+Keep the v1 lock until every consumer runs PortableMSVC 0.4.0 or later.
+To remove machine-specific paths without changing the pinned packages,
+replay the v1 lock into a fresh directory with 0.4.0. The command leaves
+the input file intact and writes a v2 lock inside the new kit.
 
-**GitHub Actions Example:**
+```powershell
+portablemsvc install-from-lockfile .\portablemsvc.lock --output .\msvc-v2
+portablemsvc get-path --lockfile .\msvc-v2\portablemsvc.lock
+```
+
+After verifying your build, copy `msvc-v2\portablemsvc.lock` over the
+repository's `portablemsvc.lock` and commit that file alone.
+
+Some 0.3.0 locks for SDK 26100 omit the SDK installers. If replay reports
+missing SDK headers or libraries, generate a fresh lock from the catalog.
+This example requests MSVC 14.44 with SDK 26100. Adjust the toolset, host
+and targets to match your project.
+
+```bat
+portablemsvc install --vs-version 2022 --msvc-version 14.44 --sdk-version 26100 --output .\msvc-rebuilt
+```
+
+The catalog may now contain a newer compiler build. Verify the rebuilt kit
+before replacing your original pin.
+
+### GitHub Actions example
 
 ```yaml
 - uses: actions/setup-python@v5
   with:
     python-version: "3.12"
 - uses: astral-sh/setup-uv@v5
-- run: uv tool install portablemsvc
+- run: uv tool install portablemsvc==0.4.0
 - run: portablemsvc install-from-lockfile portablemsvc.lock --accept-license
   env:
     PORTABLEMSVC_CACHE: D:\cache\portablemsvc
