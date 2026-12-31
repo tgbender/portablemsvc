@@ -7,7 +7,12 @@ import typer
 
 from .config import ALL_HOSTS, ALL_TARGETS, DEFAULT_HOST
 from .controller import install_msvc
-from .install_status import find_matching_install, get_installed_versions, locked_record
+from .install_status import (
+    default_install_id,
+    find_matching_install,
+    get_installed_versions,
+    locked_record,
+)
 from .lockfile import Lockfile
 from .manifest import get_license_url, get_vs_manifest
 from .parse_manifest import available_versions
@@ -194,38 +199,15 @@ def register(
     install_id: str | None = typer.Option(
         None,
         "--id",
-        help="ID of the installation to register (omit to pick highest MSVC version)",
+        help="Installation ID (default: highest MSVC toolset, then cl.exe build)",
     ),
 ) -> None:
     """Register a toolchain into HKCU\\Environment."""
     from .registry_helpers import register_toolchain
 
-    installs = get_installed_versions()
-    if not installs:
-        typer.echo("Error: No installations are recorded; nothing to register.", err=True)
-        raise typer.Exit(1)
-
-    selected_id = install_id
-    if not selected_id:
-        # Pick the installation with the highest MSVC version (newest from MS)
-        def version_key(item: tuple[str, dict]) -> tuple[int, ...]:
-            _, rec = item
-            ver = rec.get("msvc_toolset_version", "")
-            return tuple(int(p) for p in ver.split(".") if p.isdigit())
-
-        selected_id, _ = max(installs.items(), key=version_key)
-
-    rec: dict | None = installs.get(selected_id)
-    if not rec:
-        typer.echo(f"Error: No installation with ID '{selected_id}'", err=True)
-        raise typer.Exit(1)
-    # the status DB records the root path under "path"
-    install_root = rec.get("path")
-    if not install_root:
-        typer.echo(f"Error: No install path recorded for ID '{selected_id}'", err=True)
-        raise typer.Exit(1)
+    selected_id, rec = _resolve_install(install_id, None)
     try:
-        register_toolchain(selected_id, Path(install_root))
+        register_toolchain(selected_id, Path(rec["path"]))
     except RuntimeError as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(1) from exc
@@ -319,12 +301,7 @@ def _resolve_install(install_id: str | None, lockfile: str | None) -> tuple[str,
         typer.echo("Error: No installations found", err=True)
         raise typer.Exit(1)
     if not install_id:
-
-        def version_key(iid: str) -> tuple[int, ...]:
-            version = installs[iid].get("msvc_toolset_version", "")
-            return tuple(int(p) for p in version.split(".") if p.isdigit())
-
-        install_id = max(installs, key=version_key)
+        install_id = default_install_id(installs)
     if install_id in installs:
         root = Path(installs[install_id]["path"])
         with locked_record(install_id, root) as record:
@@ -336,7 +313,9 @@ def _resolve_install(install_id: str | None, lockfile: str | None) -> tuple[str,
 
 @app.command("get-path")
 def get_path(
-    install_id: str | None = typer.Option(None, "--id", help="Installation ID (omit for latest)"),
+    install_id: str | None = typer.Option(
+        None, "--id", help="Installation ID (default: highest MSVC toolset, then cl.exe build)"
+    ),
     lockfile: str | None = typer.Option(
         None, "--lockfile", help="Path to portablemsvc.lock to find matching install"
     ),
@@ -353,7 +332,9 @@ def get_path(
 
 @app.command("get-activate")
 def get_activate(
-    install_id: str | None = typer.Option(None, "--id", help="Installation ID (omit for latest)"),
+    install_id: str | None = typer.Option(
+        None, "--id", help="Installation ID (default: highest MSVC toolset, then cl.exe build)"
+    ),
     lockfile: str | None = typer.Option(
         None, "--lockfile", help="Path to portablemsvc.lock to find matching install"
     ),

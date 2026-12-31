@@ -201,6 +201,18 @@ Displays for each install:
 - **Host & Targets**
 - **Installed at** timestamp
 
+#### Default toolchain selection
+
+Without an explicit selection, `get-path`, `get-activate` and `register` choose
+the highest installed MSVC toolset, then the highest primary `cl.exe` file
+version recorded in `env.json`. A known compiler version wins over a missing
+one. Equal versions, including two unknown versions, favor the newest install.
+
+Use `--id` to select a specific installed kit. For reproducible builds,
+`get-path --lockfile` and `get-activate --lockfile` match the exact package
+hashes, host and ordered targets. A lockfile pins the archive containing
+`cl.exe` even when a servicing update keeps the same MSVC package version.
+
 #### Register / Unregister
 
 - Register the toolchain into your user environment:
@@ -281,7 +293,7 @@ Displays for each install:
 The `get-path` command outputs the installation root for use in build scripts:
 
 ```powershell
-# Get path for latest install
+# Get path for the default toolchain
 $MSVC_ROOT = portablemsvc get-path
 
 # Get path by lockfile (matches host, ordered targets and artifact hashes)

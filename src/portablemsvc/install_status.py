@@ -187,6 +187,41 @@ def save_installed_version(
             lock.release()
 
 
+def _version_parts(version: object) -> tuple[int, ...]:
+    if not isinstance(version, str):
+        return ()
+    try:
+        return tuple(int(part) for part in version.split("."))
+    except ValueError:
+        return ()
+
+
+def default_install_id(installs: dict[str, dict[str, Any]]) -> str:
+    """Select the highest toolset, then compiler build, then installation time."""
+    toolsets = {
+        iid: _version_parts(record.get("msvc_toolset_version")) for iid, record in installs.items()
+    }
+    highest = max(toolsets.values())
+    candidates = [iid for iid, toolset in toolsets.items() if toolset == highest]
+    if len(candidates) == 1:
+        return candidates[0]
+
+    def tie_breaker(iid: str) -> tuple[tuple[int, ...], str]:
+        record = installs[iid]
+        # Servicing builds can share the exact same package and VCTools versions.
+        # env.json records the primary cl.exe file version during finalization.
+        try:
+            env = json.loads((Path(record["path"]) / "env.json").read_bytes())
+            compiler = _version_parts(env["TOOL_VERSIONS"]["cl.exe"])
+        except (OSError, ValueError, TypeError, KeyError):
+            compiler = ()
+        # The index writes local timestamps in sortable ISO format.
+        installed_at = record.get("installed_at")
+        return compiler, installed_at if isinstance(installed_at, str) else ""
+
+    return max(candidates, key=tie_breaker)
+
+
 def destination_lock(root: Path) -> BaseFileLock:
     """Use a stable sibling lock across renames without extending the kit name."""
     root = root.resolve()

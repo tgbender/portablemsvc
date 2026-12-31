@@ -1,6 +1,8 @@
 import copy
 import json
 
+import pytest
+
 from portablemsvc.install_output import _default_output_dir
 from portablemsvc.install_status import find_matching_install
 from portablemsvc.lockfile import Lockfile
@@ -169,3 +171,68 @@ def test_target_order_is_part_of_destination_identity(tmp_path, monkeypatch):
     lock.write(root / "portablemsvc.lock")
     lock.data["targets"].reverse()
     assert _default_output_dir(lock, "14.44.17.14", "26100") != root
+
+
+@pytest.mark.parametrize(
+    ("first_toolset", "first_cl", "second_cl", "expected"),
+    [
+        ("14.9", "19.99.1.0", "19.44.1.0", "second"),
+        ("14.44", "19.44.35223.0", "19.44.35229.0", "second"),
+        ("14.44", "19.44.100.0", "19.44.99.0", "first"),
+        ("14.44", "19.44.35229.0", "19.44.35229.0", "second"),
+        ("14.44", "19.44.35229.0", None, "first"),
+        ("14.44", "19.44.35229.0", "unknown", "first"),
+        ("14.44", None, None, "second"),
+    ],
+)
+def test_default_selection(tmp_path, monkeypatch, first_toolset, first_cl, second_cl, expected):
+    from typer.testing import CliRunner
+
+    from portablemsvc import cli, registry_helpers
+
+    installs = {}
+    for name, toolset, version, date in [
+        ("first", first_toolset, first_cl, "2026-03-01T09:00:00"),
+        ("second", "14.44", second_cl, "2026-10-07T10:00:00"),
+    ]:
+        root, db, _ = recorded_install(tmp_path / name)
+        record = json.loads(db.read_bytes())["existing"]
+        record.update(msvc_toolset_version=toolset, installed_at=date)
+        installs[name] = record
+        env = json.loads((root / "env.json").read_bytes())
+        if version:
+            env["TOOL_VERSIONS"] = {"cl.exe": version}
+        (root / "env.json").write_text(json.dumps(env))
+        if name == "second":
+            pin = root / "portablemsvc.lock"
+            data = json.loads(pin.read_bytes())
+            data["files"][0]["sha256"] = "d" * 64
+            pin.write_text(json.dumps(data))
+
+    monkeypatch.setattr("portablemsvc.install_status.CONFIG_DIR", tmp_path)
+    registrations = []
+    monkeypatch.setattr(
+        registry_helpers, "register_toolchain", lambda iid, path: registrations.append(iid)
+    )
+    runner = CliRunner()
+
+    def run(*args):
+        result = runner.invoke(cli.app, list(args))
+        assert result.exit_code == 0, result.output
+        return result.stdout.strip()
+
+    for order in (installs, dict(reversed(list(installs.items())))):
+        (tmp_path / "installed.json").write_text(json.dumps(order))
+        assert run("get-path") == installs[expected]["path"]
+        assert installs[expected]["path"] in run("get-activate", "--shell", "cmd")
+        run("register")
+        assert registrations[-1] == expected
+
+    other = "first" if expected == "second" else "second"
+    path = installs[other]["path"]
+    assert run("get-path", "--id", other) == path
+    assert (
+        run("get-path", "--lockfile", str(tmp_path / other / "installed/portablemsvc.lock")) == path
+    )
+    run("register", "--id", other)
+    assert registrations[-1] == other
