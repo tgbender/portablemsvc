@@ -1,10 +1,6 @@
-# for our backup routine
 import datetime
-
-# new imports for JSON state + locking
 import json
 import logging
-from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -21,6 +17,7 @@ from winregenv import (
     expand_environment_strings,
 )
 
+from ._json import _atomic_write_json
 from .config import CONFIG_DIR
 
 logger = logging.getLogger(__name__)
@@ -46,37 +43,15 @@ def _backup_path(var_name: str = "Path") -> None:
     logger.info(f"Backed up {var_name} to {out_file}")
 
 
-def _backup_all_env_vars(install_id: str, spec: dict[str, Any]) -> Path:
-    """
-    Backup all environment variables that will be modified by registration.
-    Stores a single JSON file with timestamp and install_id for easy recovery.
-
-    Returns the path to the backup file.
-    """
+def _backup_all_env_vars(install_id: str, previous: dict[str, str | None]) -> None:
+    """Keep a human-readable backup of the values from before registration."""
     backup_dir = Path.home() / "path_backup"
     backup_dir.mkdir(parents=True, exist_ok=True)
     ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-
-    # Collect current values for all vars we're about to modify
-    backup_data: dict[str, Any] = {
-        "install_id": install_id,
-        "timestamp": ts,
-        "vars": {},
-    }
-
-    for var in spec:
-        try:
-            raw = hkcu.get_registry_value("Environment", var).data
-            backup_data["vars"][var] = raw
-        except RegistryValueNotFoundError:
-            backup_data["vars"][var] = None  # Mark as not existing
-
+    backup_data = {"install_id": install_id, "timestamp": ts, "vars": previous}
     out_file = backup_dir / f"portablemsvc_backup_{install_id}_{ts}.json"
     out_file.write_text(json.dumps(backup_data, indent=2), encoding="utf-8")
     logger.info(f"Backed up environment variables to {out_file}")
-    return out_file
-    logger.info(f"Backed up environment variables to {out_file}")
-    return out_file
 
 
 def get_env_var(name: str) -> str | None:
@@ -189,14 +164,20 @@ def _env_vars_for_spec(spec: dict[str, Any]) -> dict[str, Any]:
     return {var: entries for var, entries in spec.items() if var not in _METADATA_VARS}
 
 
-def _capture_previous_env(spec: dict[str, Any]) -> dict[str, str | None]:
+def _capture_previous_env(
+    spec: dict[str, Any],
+) -> tuple[dict[str, str | None], dict[str, int]]:
     previous: dict[str, str | None] = {}
-    for var in _env_vars_for_spec(spec):
+    types: dict[str, int] = {}
+    for var in spec:
         try:
-            previous[var] = hkcu.get_registry_value("Environment", var).data
+            value = hkcu.get_registry_value("Environment", var)
         except RegistryValueNotFoundError:
             previous[var] = None
-    return previous
+        else:
+            previous[var] = value.data
+            types[var] = value.type
+    return previous, types
 
 
 def _registration_update(current: str, entries: Any) -> _RegistryUpdate:
@@ -212,7 +193,11 @@ def _unregistration_update(
     previous: str | None = None,
 ) -> _RegistryUpdate:
     if isinstance(entries, list):
-        parts = [p for p in _split_path_value(current) if p not in entries]
+        # Restore the original order if unchanged. Otherwise keep subsequent user edits.
+        if current == _registration_update(previous or "", entries).value:
+            return _RegistryUpdate(previous, REG_EXPAND_SZ if previous is not None else None)
+        inserted = set(entries).difference(_split_path_value(previous or ""))
+        parts = [p for p in current.split(";") if p not in inserted]
         if parts:
             return _RegistryUpdate(";".join(parts), REG_EXPAND_SZ)
         return _RegistryUpdate(None, None)
@@ -231,108 +216,91 @@ def _load_state() -> dict[str, Any]:
 
 
 def _save_state(state: dict[str, Any]) -> None:
-    # atomic write
-    tmp = _STATE_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, indent=2), encoding="utf-8")
-    tmp.replace(_STATE_FILE)
+    _atomic_write_json(_STATE_FILE, state)
+
+
+def _restore_environment(
+    spec: dict[str, Any], previous: dict[str, str | None], types: dict[str, int]
+) -> None:
+    """Remove the changes applied by this registration, preserving later edits."""
+    for var, entries in spec.items():
+        try:
+            current = hkcu.get_registry_value("Environment", var)
+        except RegistryValueNotFoundError:
+            continue
+        original = previous.get(var)
+        update = _unregistration_update(current.data, entries, original)
+        if update.value is None:
+            hkcu.delete_registry_value("Environment", var)
+        elif update.value == original:
+            value_type = types.get(var, update.value_type)
+            if (current.data, current.type) != (original, value_type):
+                hkcu.put_registry_value("Environment", var, original, value_type=value_type)
+        elif update.value != current.data:
+            hkcu.put_registry_value("Environment", var, update.value, value_type=current.type)
 
 
 def register_toolchain(install_id: str, install_root: Path) -> None:
-    """
-    Apply the install_root/env.json spec to HKCU\\Environment and
-    record <install_id> → install_root in a locked JSON file.
-    """
-    # 1) ensure config dir exists
+    """Apply one kit to the user environment and retain the information needed to undo it."""
     _STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-
-    # load the env.json that was written at install time
-    spec = json.loads((install_root / "env.json").read_text(encoding="utf-8"))
-
-    lock = FileLock(str(_LOCK_FILE), timeout=_LOCK_TIMEOUT)
-    with lock:
+    spec = _env_vars_for_spec(json.loads((install_root / "env.json").read_bytes()))
+    with FileLock(str(_LOCK_FILE), timeout=_LOCK_TIMEOUT):
         state = _load_state()
-        registered = state.get("registered", {})
-        current = state.get("current")
-        if (current and current != install_id) or (registered and install_id not in registered):
-            raise RuntimeError(
-                "A PortableMSVC toolchain is already registered; unregister it first."
-            )
+        registered = state.setdefault("registered", {})
+        existing = registered.get(install_id)
+        if isinstance(existing, dict) and existing.get("spec") == spec:
+            return
+        if state.get("current") or registered:
+            raise RuntimeError("Run 'portablemsvc unregister' before registering a different kit.")
 
-    # 0) back up the user's existing env vars before we mutate them
-    _backup_path("Path")  # text backup, easy to copy
-    _backup_all_env_vars(install_id, spec)  # JSON backup, complete record
-    previous_env = _capture_previous_env(spec)
-
-    # 1) apply each variable exactly as specced
-    for var, entries in _env_vars_for_spec(spec).items():
-        try:
-            raw = hkcu.get_registry_value("Environment", var).data or ""
-        except RegistryValueNotFoundError:
-            raw = ""
-        update = _registration_update(raw, entries)
-        hkcu.put_registry_value(
-            "Environment", var, update.value or "", value_type=update.value_type
-        )
-
-    # notify all processes once
-    broadcast_setting_change("Environment")
-
-    # 2) record the fact that install_id is now registered
-    with lock:
-        state = _load_state()
-        state.setdefault("registered", {})[install_id] = {
-            "path": str(Path(install_root).resolve()),
-            "previous_env": previous_env,
+        previous, types = _capture_previous_env(spec)
+        _backup_path("Path")
+        _backup_all_env_vars(install_id, previous)
+        registered[install_id] = {
+            "path": str(install_root.resolve()),
+            "spec": spec,
+            "previous_env": previous,
+            "previous_types": types,
         }
-        # mark this one as the “current” registration
         state["current"] = install_id
-        _save_state(state)
-
-
-def unregister_toolchain(install_id: str) -> None:
-    """
-    Undo the env.json changes for a previously-registered install_id.
-    Only the entries recorded in that install's env.json will be removed.
-    """
-    lock = FileLock(str(_LOCK_FILE), timeout=_LOCK_TIMEOUT)
-    with lock:
-        state = _load_state()
-        record = state.get("registered", {}).pop(install_id, None)
-        # if it was the “current” one, clear that too
-        if state.get("current") == install_id:
-            state.pop("current", None)
-        _save_state(state)
-
-    # nothing to do if it was never registered
-    if not record:
-        return
-    if isinstance(record, dict):
-        install_root = record.get("path")
-        previous_env = record.get("previous_env", {})
-    else:
-        # Backward compatibility with older registry_state.json records.
-        install_root = record
-        previous_env = {}
-    if not install_root:
-        return
-
-    # read back the same spec
-    spec = json.loads((Path(install_root) / "env.json").read_text(encoding="utf-8"))
-
-    # remove exactly those entries
-    for var, entries in _env_vars_for_spec(spec).items():
         try:
-            raw = hkcu.get_registry_value("Environment", var).data or ""
-        except RegistryValueNotFoundError:
-            continue
-        update = _unregistration_update(raw, entries, previous_env.get(var))
-        if update.value is not None:
-            hkcu.put_registry_value("Environment", var, update.value, value_type=update.value_type)
-        else:
-            with suppress(RegistryValueNotFoundError, RegistryError):
-                hkcu.delete_registry_value("Environment", var)
+            for var, entries in spec.items():
+                update = _registration_update(previous[var] or "", entries)
+                hkcu.put_registry_value(
+                    "Environment", var, update.value, value_type=update.value_type
+                )
+            _save_state(state)
+        except (RegistryError, OSError):
+            _restore_environment(spec, previous, types)
+            raise
+        broadcast_setting_change("Environment")
 
-    broadcast_setting_change("Environment")
+
+def unregister_toolchain(install_id: str | None = None) -> str:
+    """Undo a registration using its snapshot, even if the kit has gone away."""
+    _STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    with FileLock(str(_LOCK_FILE), timeout=_LOCK_TIMEOUT):
+        state = _load_state()
+        iid = install_id or state.get("current")
+        if not iid:
+            raise RuntimeError("No current registration found. Specify --id to select one.")
+        saved = state["registered"].get(iid)
+        if not saved:
+            raise RuntimeError(f"Toolchain {iid} is not registered")
+        record: dict[str, Any] = {"path": saved} if isinstance(saved, str) else saved
+        spec = record.get("spec")
+        if spec is None:
+            # Older releases stored the path only. Leave the record intact if it is offline.
+            env_path = Path(record["path"]) / "env.json"
+            spec = _env_vars_for_spec(json.loads(env_path.read_bytes()))
+
+        _restore_environment(spec, record.get("previous_env", {}), record.get("previous_types", {}))
+        broadcast_setting_change("Environment")
+        del state["registered"][iid]
+        if state.get("current") == iid:
+            del state["current"]
+        _save_state(state)
+        return iid
 
 
 def check_long_paths_enabled() -> bool:

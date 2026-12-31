@@ -232,6 +232,11 @@ hashes, host and ordered targets. A lockfile pins the archive containing
   portablemsvc unregister [--id <install_id>]
   ```
 
+Registering the same kit again keeps the original environment backup.
+Run `portablemsvc unregister` before switching kits or registering a replacement.
+New registrations retain their settings for cleanup even if you remove the kit.
+For registrations made by 0.3.0, unregister while the original kit is available.
+
 ## Example Workflow
 
 1. **Install** the latest x64 toolchain
@@ -284,6 +289,7 @@ hashes, host and ordered targets. A lockfile pins the archive containing
 6. **Switch** to another install later:
 
    ```bat
+   portablemsvc unregister
    portablemsvc register --id <other_install_id>
    ```
 

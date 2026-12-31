@@ -198,12 +198,12 @@ def register(
     ),
 ) -> None:
     """Register a toolchain into HKCU\\Environment."""
-    from .registry_helpers import register_toolchain
+    from .registry_helpers import RegistryError, register_toolchain
 
     selected_id, rec = _resolve_install(install_id, None)
     try:
         register_toolchain(selected_id, Path(rec["path"]))
-    except RuntimeError as exc:
+    except (RegistryError, RuntimeError, OSError, ValueError) as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(1) from exc
     typer.echo(f"Registered toolchain {selected_id} into HKCU\\Environment.")
@@ -218,25 +218,13 @@ def unregister(
     ),
 ) -> None:
     """Unregister a toolchain from HKCU\\Environment."""
-    from .registry_helpers import (
-        _LOCK_FILE,
-        FileLock,
-        _load_state,
-        unregister_toolchain,
-    )
+    from .registry_helpers import RegistryError, unregister_toolchain
 
-    iid = install_id
-    if not iid:
-        # pick up the "current" install_id from the same JSON state
-        lock = FileLock(str(_LOCK_FILE), timeout=60)
-        with lock:
-            state = _load_state()
-        iid = state.get("current")
-        if not iid:
-            typer.echo("Error: No current registration found; please specify --id", err=True)
-            raise typer.Exit(1)
-
-    unregister_toolchain(iid)
+    try:
+        iid = unregister_toolchain(install_id)
+    except (RegistryError, RuntimeError, OSError, ValueError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from exc
     typer.echo(f"Unregistered toolchain {iid} from HKCU\\Environment.")
 
 
