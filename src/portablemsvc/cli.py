@@ -5,7 +5,7 @@ from pathlib import Path
 
 import typer
 
-from .config import ALL_HOSTS, ALL_TARGETS, DEFAULT_HOST
+from .config import ALL_HOSTS, ALL_TARGETS, DEFAULT_HOST, DEFAULT_VS_VERSION
 from .controller import install_msvc
 from .install_status import (
     default_install_id,
@@ -89,7 +89,7 @@ def search(
     full: bool = typer.Option(False, "--full", help="Show full MSVC build versions"),
     json_output: bool = typer.Option(False, "--json", help="Output as JSON"),
     vs_version: int = typer.Option(
-        2022,
+        DEFAULT_VS_VERSION,
         "--vs-version",
         help="Visual Studio generation (2022|2026)",
         callback=_validate_vs_version,
@@ -137,7 +137,7 @@ def install(
         None, "--output", help="Custom installation output directory"
     ),
     vs_version: int = typer.Option(
-        2022,
+        DEFAULT_VS_VERSION,
         "--vs-version",
         help="Visual Studio generation (2022|2026)",
         callback=_validate_vs_version,

@@ -11,6 +11,7 @@ import requests
 
 from .config import (
     CACHE_DIR,
+    DEFAULT_VS_VERSION,
     MANIFEST_CACHE_TTL,
     MANIFEST_PREVIEW_URL,
     MANIFEST_REQUEST_TIMEOUT,
@@ -60,7 +61,7 @@ def _download_channel_manifest(
     cache: bool = True,
     cache_dir: Path = CACHE_DIR,
     cache_ttl: int = MANIFEST_CACHE_TTL,
-    vs_version: int = 2022,
+    vs_version: int = DEFAULT_VS_VERSION,
 ) -> tuple[dict[str, Any], str, str]:
     # Pick the right channel
     if channel == "preview":
@@ -347,7 +348,7 @@ def get_vs_manifest(
     cache: bool = True,
     cache_dir: Path = CACHE_DIR,
     cache_ttl: int = MANIFEST_CACHE_TTL,
-    vs_version: int = 2022,
+    vs_version: int = DEFAULT_VS_VERSION,
 ) -> tuple[dict[str, Any], dict[str, str]]:
     """
     Get the Visual Studio manifest for the specified channel.
@@ -425,7 +426,7 @@ def get_license_url(
     cache: bool = True,
     cache_dir: Path = CACHE_DIR,
     cache_ttl: int = MANIFEST_CACHE_TTL,
-    vs_version: int = 2022,
+    vs_version: int = DEFAULT_VS_VERSION,
 ) -> str:
     """
     Return the URL of the BuildTools license for the given channel.

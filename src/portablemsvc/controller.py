@@ -4,7 +4,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from . import install_output
-from .config import CACHE_DIR, DEFAULT_HOST, DEFAULT_TARGET
+from .config import CACHE_DIR, DEFAULT_HOST, DEFAULT_TARGET, DEFAULT_VS_VERSION
 from .download import download_files
 from .download_manifest import download_manifest_files
 from .extract import MsiExtractor, extract_into_stage
@@ -50,7 +50,11 @@ def _install_id_for_output(root: Path) -> str | None:
 
 
 def get_available_versions(
-    *, channel: str = "release", cache: bool = True, vs_version: int = 2022, full: bool = False
+    *,
+    channel: str = "release",
+    cache: bool = True,
+    vs_version: int = DEFAULT_VS_VERSION,
+    full: bool = False,
 ) -> dict[str, list[str]]:
     """List selectable compiler and SDK versions for the default host and target."""
     catalog, _ = get_vs_manifest(channel=channel, cache=cache, vs_version=vs_version)
@@ -70,7 +74,7 @@ def install_msvc(
     lockfile_path: Path | None = None,
     accept_license: bool = False,
     msi_extractor: MsiExtractor | None = None,
-    vs_version: int = 2022,
+    vs_version: int = DEFAULT_VS_VERSION,
     preview_tools: bool = False,
 ) -> dict[str, Any]:
     """Resolve exact payloads, then finalize the toolchain before publishing it."""

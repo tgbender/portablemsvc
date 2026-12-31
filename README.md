@@ -105,21 +105,24 @@ portablemsvc search [--vs-version 2022|2026] [--channel release|preview] [--no-c
 
 Search for available MSVC and Windows SDK versions before installing.
 
-VS 2022 remains the default. Opt into VS 2026 with `--vs-version 2026` on
-`search` or `install`. For VS 2026, `--channel release` uses Stable and
-`--channel preview` uses Insiders. These catalogs contain both released and
-preview compilers; installation selects the released compiler unless
-`--preview-tools` is supplied.
+`search` and `install` default to **VS 2026 Stable**. A plain `install` selects
+the released MSVC toolset and latest SDK. Search also lists preview compilers.
+Use `--preview-tools` to select the preview compiler or `--channel preview` to
+query the Insiders catalog. An explicit `--msvc-version` selects that version.
+
+Use `--vs-version 2022` for the previous default or for older SDKs such as
+19041. Installing from a lockfile continues to use its exact packages.
 
 ```bat
-portablemsvc search --vs-version 2026 --full
-portablemsvc install --vs-version 2026 --target x64 --accept-license
-portablemsvc install --vs-version 2026 --channel preview --preview-tools --target x64 --accept-license
+portablemsvc search --full
+portablemsvc install --target x64 --accept-license
+portablemsvc install --vs-version 2022 --sdk-version 19041 --accept-license
+portablemsvc install --channel preview --preview-tools --target x64 --accept-license
 ```
 
-The original VS 2022 preview endpoint is retained for existing commands; its
-catalog is retired. Modern SDKs do not supply ARM32 libraries. Unsupported
-VS 2026 component/architecture combinations fail before package downloads.
+The retired VS 2022 Preview catalog is available with
+`--vs-version 2022 --channel preview`. Modern SDKs do not supply ARM32 libraries.
+Unsupported VS 2026 component/architecture combinations fail before package downloads.
 
 Search checks each version against the default x64 installation plan, with the
 other component at its default. Use `--verbose` to see why a version was omitted.

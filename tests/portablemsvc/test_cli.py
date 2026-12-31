@@ -98,9 +98,11 @@ def test_search_full_json(portablemsvc):
     result = portablemsvc["search", "--full", "--json"]()
     data = json.loads(result)
 
-    # Full versions should be 4-part (14.44.17.14)
+    # Stable includes modern builds (14.51.36260) and legacy IDs (14.44.17.14).
+    assert any(ver.count(".") == 2 for ver in data["msvc"])
     for ver in data["msvc"]:
-        assert ver.count(".") == 3, f"Expected full version, got {ver}"
+        parts = ver.split(".")
+        assert len(parts) in (3, 4) and all(part.isdigit() for part in parts), ver
 
 
 @pytest.mark.cli

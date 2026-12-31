@@ -29,7 +29,9 @@ def fixture_identity(monkeypatch):
 @pytest.fixture(params=["channel", "catalog"])
 def acquire(request, tmp_path, fixture_identity):
     if request.param == "channel":
-        return lambda **kwargs: manifest._download_channel_manifest(cache_dir=tmp_path, **kwargs)
+        return lambda **kwargs: manifest._download_channel_manifest(
+            cache_dir=tmp_path, vs_version=2022, **kwargs
+        )
     return lambda **kwargs: manifest._download_vs_manifest(
         "https://example.test/catalog",
         identity=fixture_identity,
@@ -159,7 +161,7 @@ def test_old_reserialized_channel_cache_refreshes(signed_bytes, tmp_path, monkey
         return response(signed_bytes)
 
     monkeypatch.setattr(manifest.requests, "get", fetch)
-    manifest._download_channel_manifest(cache_dir=tmp_path)
+    manifest._download_channel_manifest(cache_dir=tmp_path, vs_version=2022)
     assert fetched == [True]
     assert (tmp_path / "release_channel_manifest.json").read_bytes() == signed_bytes
 
@@ -167,7 +169,7 @@ def test_old_reserialized_channel_cache_refreshes(signed_bytes, tmp_path, monkey
 def test_authenticated_channel_must_match_requested_channel(signed_bytes, tmp_path, monkeypatch):
     monkeypatch.setattr(manifest.requests, "get", lambda *a, **kw: response(signed_bytes))
     with pytest.raises(manifest_signature.ManifestVerificationError, match="requested channel"):
-        manifest._download_channel_manifest(channel="preview", cache_dir=tmp_path)
+        manifest._download_channel_manifest(channel="preview", cache_dir=tmp_path, vs_version=2022)
     assert not list(tmp_path.iterdir())
 
 
@@ -208,9 +210,9 @@ def test_catalog_identity_must_match_signed_channel(tmp_path, monkeypatch, misma
     replies = iter([bad, good])
     monkeypatch.setattr(manifest.requests, "get", lambda *a, **kw: response(next(replies)))
     with pytest.raises(manifest_signature.ManifestVerificationError):
-        manifest.get_vs_manifest(cache_dir=tmp_path)
+        manifest.get_vs_manifest(cache_dir=tmp_path, vs_version=2022)
     assert not list(tmp_path.iterdir())
-    assert manifest.get_vs_manifest(cache_dir=tmp_path)[0] == catalog
+    assert manifest.get_vs_manifest(cache_dir=tmp_path, vs_version=2022)[0] == catalog
 
     # A previous client may already have indexed the rejected build.
     meta = metadata_path(tmp_path)
@@ -219,7 +221,7 @@ def test_catalog_identity_must_match_signed_channel(tmp_path, monkeypatch, misma
     (tmp_path / f"vs_manifest_{entry['hash']}.json").write_bytes(bad)
     meta.write_text(json.dumps(entry))
     replies = iter([good])
-    assert manifest.get_vs_manifest(cache_dir=tmp_path)[0] == catalog
+    assert manifest.get_vs_manifest(cache_dir=tmp_path, vs_version=2022)[0] == catalog
 
 
 def test_matching_raw_hash_cannot_bypass_missing_signature(tmp_path, monkeypatch):

@@ -561,7 +561,6 @@ def test_catalog_and_replay_write_the_same_portable_pin(installation, monkeypatc
             result = controller.install_msvc(
                 output_dir=output,
                 lockfile_path=root / "export.lock",
-                vs_version=2026,
                 accept_license=True,
             )
             assert (root / "export.lock").read_bytes() == (

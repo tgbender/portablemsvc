@@ -25,6 +25,7 @@ TEMP_DIR = Path(
     os.environ.get("PORTABLEMSVC_TEMP") or user_runtime_dir("msvc", "portable", ensure_exists=True)
 )  # put temp things here
 
+DEFAULT_VS_VERSION = 2026
 DEFAULT_HOST = "x64"
 ALL_HOSTS = ["x64", "x86", "arm64"]
 

@@ -42,18 +42,19 @@ def test_catalog_generations_have_separate_channel_caches(tmp_path, monkeypatch)
 
     monkeypatch.setattr("portablemsvc.manifest.requests.get", get)
     monkeypatch.setattr(manifest_signature, "_windows_chain", lambda *args: [])
-    legacy, _, _ = _download_channel_manifest(cache_dir=tmp_path)
-    modern, _, _ = _download_channel_manifest(cache_dir=tmp_path, vs_version=2026)
+    modern, _, _ = _download_channel_manifest(cache_dir=tmp_path)
+    legacy, _, _ = _download_channel_manifest(cache_dir=tmp_path, vs_version=2022)
     cached, _, _ = _download_channel_manifest(cache_dir=tmp_path)
-    assert legacy == cached
+    assert modern == cached
     assert legacy != modern
-    assert fetched == ["https://aka.ms/vs/17/release/channel", "https://aka.ms/vs/stable/channel"]
+    assert fetched == ["https://aka.ms/vs/stable/channel", "https://aka.ms/vs/17/release/channel"]
 
 
 def test_get_vs_manifest_basic(tmp_path):
     """Test that get_vs_manifest runs to completion with default arguments."""
     try:
         manifest, source_info = get_vs_manifest(cache_dir=tmp_path)
+        assert manifest["info"]["productLine"] == "Dev18"
         assert manifest is not None
         assert isinstance(manifest, dict)
         assert source_info is not None
